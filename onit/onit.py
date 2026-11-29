@@ -20,7 +20,17 @@ OnIt: An agent harness for task automation and assistance.
 import asyncio
 import os
 import re
+import sys
+import threading
 import time
+
+if sys.platform != "win32":
+    import select
+    import termios
+else:  # the enter-to-interrupt watcher is a POSIX tty facility
+    select = None  # type: ignore[assignment]
+    termios = None  # type: ignore[assignment]
+
 import yaml
 import json
 import uuid
@@ -226,6 +236,124 @@ async def _chat_with_failover(
                 chat_ui.add_log(retry_msg, level="warning")
             await asyncio.sleep(min(2**attempt, 10))
     return last_response
+
+
+# ─── enter-to-interrupt: one reader, parked not polled ───
+#
+# While a turn runs, the terminal prompt is away and nothing is reading the
+# keyboard.  The watcher is that one reader: a thread parked in a raw
+# ``os.read(fd, 1)`` — a blocking read on a thread, not a poll on the event
+# loop.  The loop is never touched per keystroke, so streaming tokens, tool
+# spinners and the rest of the UI keep every cycle they had before.
+#
+# The read is raw mode on purpose: the line discipline's canonical buffer is
+# what let a turn's typed-ahead text vanish in earlier attempts.  In raw
+# mode every byte arrives at once, the watcher consumes exactly what it
+# sees, and bytes pressed after the turn ends are still in the fd when the
+# prompt's own reader takes the terminal back.
+#
+# The thread never outlives its turn: it is joined, not abandoned.  A
+# blocking read cannot be cancelled, so the stop writes the interrupt byte
+# (Ctrl-C as a *character*, not a signal — raw mode already has signals
+# off) into a pipe the watcher selects on; that wakes it inside 50 ms and
+# the thread exits, leaving the fd untouched for the prompt.
+
+
+class _EnterWatcher:
+    """Read the keyboard while a turn runs; a bare Enter interrupts it."""
+
+    def __init__(self) -> None:
+        self._thread: threading.Thread | None = None
+        self._stop_w = -1  # write end of the wake-up pipe
+        self._stop_r = -1  # read end
+
+    def start(self, loop: asyncio.AbstractEventLoop, interrupt_event: asyncio.Event) -> None:
+        """Begin watching for one turn.  Idempotent while already running."""
+        if self._thread and self._thread.is_alive():
+            return  # a turn is already being watched
+        if self._stop_r < 0:
+            self._stop_r, self._stop_w = os.pipe()
+        loop_call_soon = loop.call_soon_threadsafe
+        fd = self._fileno()
+        if fd is None:
+            return  # stdin is not a selectable terminal (pipe, IDE, pytest)
+        self._thread = threading.Thread(
+            target=self._watch, args=(fd, loop_call_soon, interrupt_event), daemon=True
+        )
+        self._thread.start()
+
+    def stop(self, timeout: float = 0.6) -> None:
+        """End the watch and give the terminal back to the prompt."""
+        thread, self._thread = self._thread, None
+        if thread and thread.is_alive():
+            try:
+                if self._stop_w >= 0:
+                    os.write(self._stop_w, b"\x03")  # wake the parked read
+            except OSError:
+                pass
+            thread.join(timeout=timeout)
+        self._drain_pipe()
+
+    def _fileno(self) -> int | None:
+        """The tty fd, when stdin is one; anything else gets no watcher."""
+        try:
+            fd = sys.stdin.fileno()
+        except (ValueError, OSError, AttributeError):
+            return None
+        if fd < 0:
+            return None
+        if termios is None or select is None:
+            return None
+        try:
+            termios.tcgetattr(fd)  # raises on a pipe or a pseudofile
+        except termios.error:  # type: ignore[union-attr]
+            return None
+        return fd
+
+    def _drain_pipe(self) -> None:
+        """Empty the wake-up pipe so the next turn starts with a clean one."""
+        if self._stop_r < 0:
+            return
+        try:
+            while select.select([self._stop_r], [], [], 0)[0]:
+                os.read(self._stop_r, 1)
+        except (OSError, ValueError):
+            pass
+
+    def _watch(self, fd: int, loop_call_soon, interrupt_event: asyncio.Event) -> None:
+        """The parked reader.  Consumes only what arrives during the turn."""
+        try:
+            saved = termios.tcgetattr(fd)
+        except termios.error:  # type: ignore[union-attr]
+            return
+        raw = saved[:]
+        raw[3] &= ~(termios.ECHO | termios.ICANON)  # type: ignore[union-attr]
+        raw[3] &= ~termios.ISIG  # type: ignore[union-attr]
+        try:
+            termios.tcsetattr(fd, termios.TCSANOW, raw)  # type: ignore[union-attr]
+        except termios.error:  # type: ignore[union-attr]
+            return
+        try:
+            fds = [fd, self._stop_r]
+            while True:
+                ready, _, _ = select.select(fds, [], [])  # sleeps in the kernel
+                for r in ready:
+                    chunk = os.read(r, 256)
+                    if r == self._stop_r:
+                        return  # the turn is over; the terminal is the prompt's
+                    # A bare Enter is one CR among no other bytes this burst.
+                    # Anything else in the chunk means the person was typing
+                    # text, not asking to stop — discard it all and keep
+                    # watching.  What they press after the turn ends is still
+                    # in the fd, because raw mode never buffered it away.
+                    if chunk == b"\r" or chunk == b"\n":
+                        loop_call_soon(interrupt_event.set)
+                        return
+        finally:
+            try:
+                termios.tcsetattr(fd, termios.TCSANOW, saved)  # type: ignore[union-attr]
+            except termios.error:  # type: ignore[union-attr]
+                pass
 
 
 # Substring → layman-friendly status line, first match wins. Raw tool log
@@ -2698,6 +2826,15 @@ class OnIt(BaseModel):
         agent_task = None
         loop = asyncio.get_event_loop()
 
+        # While a turn runs, the terminal belongs to the watcher below: it is
+        # the one reader, and a bare Enter it sees interrupts the run.  While
+        # the prompt is up, the watcher is stopped and get_user_input owns the
+        # terminal as before.  Only one reader at a time, and the watcher is
+        # a parked thread rather than a poller, so nothing between turns and
+        # nothing per-keystroke competes with the UI for the loop.
+        interrupt_event: asyncio.Event | None = None
+        watcher = _EnterWatcher()
+
         while True:
             task = await self._get_user_task(loop)
 
@@ -2746,19 +2883,35 @@ class OnIt(BaseModel):
             # time before the turn returns here.
             if hasattr(self.chat_ui, "turn_start"):
                 self.chat_ui.turn_start()
+            # The interrupt gate for this turn: a bare Enter while it runs
+            # sets it.  It is created before the watcher starts and waited
+            # on inline in the turn wait, so there is no third task and no
+            # polling of it anywhere.
+            interrupt_event = asyncio.Event()
             while True:
-                agent_task = asyncio.create_task(self.agent_session())
-                await self.input_queue.put(instruction)
+                watcher.start(loop, interrupt_event)
+                try:
+                    agent_task = asyncio.create_task(self.agent_session())
+                    await self.input_queue.put(instruction)
 
-                final_answer_task = asyncio.create_task(self.output_queue.get())
-                done, pending = await asyncio.wait(
-                    [final_answer_task], return_when=asyncio.FIRST_COMPLETED
-                )
-
-                for t in pending:
-                    t.cancel()
-
-                response = final_answer_task.result()
+                    final_answer_task = asyncio.create_task(self.output_queue.get())
+                    await self._wait_turn(final_answer_task, interrupt_event, agent_task)
+                    if interrupt_event.is_set():
+                        # Bare Enter mid-turn: cancel the run and tell the
+                        # model's turn to stop.  The reply path below is
+                        # skipped; the prompt comes straight back.
+                        agent_task.cancel()
+                        self.chat_ui.add_message("system", "Interrupted.")
+                        break
+                    response = final_answer_task.result()
+                finally:
+                    # Hand the terminal back to the prompt before anything
+                    # prints: the watcher's raw read must be out of the way
+                    # first, or its read could swallow the first keystrokes
+                    # meant for the prompt.
+                    watcher.stop()
+                    if agent_task and not agent_task.done():
+                        agent_task.cancel()
 
                 if response is None:
                     # API error — auto-retry with backoff before giving up
@@ -2781,22 +2934,27 @@ class OnIt(BaseModel):
                         await self.input_queue.put(instruction)
 
                         final_answer_task = asyncio.create_task(self.output_queue.get())
-                        done, pending = await asyncio.wait(
-                            [final_answer_task], return_when=asyncio.FIRST_COMPLETED
-                        )
-                        for t in pending:
-                            t.cancel()
+                        await self._wait_turn(final_answer_task, interrupt_event, agent_task)
+                        if interrupt_event.is_set():
+                            agent_task.cancel()
+                            self.chat_ui.add_message("system", "Interrupted.")
+                            # Same turn interrupted again: fall through to
+                            # the retry-succeeded branch with response None,
+                            # which breaks out of the submit loop without
+                            # printing a reply.
+                            retry_succeeded = True
+                            break
 
-                        if final_answer_task in done:
-                            response = final_answer_task.result()
-                            if response is not None:
-                                retry_succeeded = True
-                                break
+                        response = final_answer_task.result()
+                        if response is not None:
+                            retry_succeeded = True
+                            break
 
                     if retry_succeeded:
-                        # success on retry
-                        elapsed_time = self._format_elapsed_time(loop.time() - start_time)
-                        self._handle_successful_response(response, task, elapsed_time, loop)
+                        if response is not None:
+                            # success on retry
+                            elapsed_time = self._format_elapsed_time(loop.time() - start_time)
+                            self._handle_successful_response(response, task, elapsed_time, loop)
                         break
 
                     # All retries exhausted — give up
@@ -2810,6 +2968,39 @@ class OnIt(BaseModel):
                 elapsed_time = self._format_elapsed_time(loop.time() - start_time)
                 self._handle_successful_response(response, task, elapsed_time, loop)
                 break
+
+    async def _wait_turn(
+        self,
+        final_answer_task: asyncio.Task,
+        interrupt_event: asyncio.Event,
+        agent_task: asyncio.Task,
+    ) -> None:
+        """Wait for the turn's answer, waking at once on a bare Enter.
+
+        The two awaits sit behind ``FIRST_COMPLETED``: either the answer
+        lands or the user presses Enter, and whichever happens first ends
+        the wait this instant.  No polling of the event anywhere — a waiting
+        ``Event.get`` costs nothing, so the loop stays free for streaming
+        tokens and spinner frames while the turn runs.
+        """
+        interrupt_wait = asyncio.create_task(interrupt_event.wait())
+        try:
+            done, _ = await asyncio.wait(
+                [final_answer_task, interrupt_wait], return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            # The answer may have arrived first; its waiter must not be left
+            # behind pending on the event, or the next turn's set() would
+            # complete a task nobody is awaiting.
+            interrupt_wait.cancel()
+        # Re-raise the answer task's exception here, if it raised: the
+        # caller reads .result() only on the no-interrupt path, so an
+        # error that surfaced as an exception would otherwise vanish.
+        if final_answer_task in done and final_answer_task.done():
+            if not final_answer_task.cancelled():
+                exc = final_answer_task.exception()
+                if exc is not None:
+                    raise exc
 
     async def agent_session(self) -> None:
         """Start the agent session with automatic failover on empty responses."""
