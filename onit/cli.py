@@ -970,6 +970,25 @@ def _build_parser() -> argparse.ArgumentParser:
         "20-32. Asks before deleting.",
     )
     sessions_parser.add_argument(
+        "--combine",
+        nargs="+",
+        dest="combine",
+        default=None,
+        metavar="SESSION",
+        help="Combine several sessions into one: --combine <name|uuid|#> ... "
+        "--into <name|uuid|#>.  The last one named with --into is the "
+        "session that keeps the merged history; the others are deleted. "
+        "Asks before combining.",
+    )
+    sessions_parser.add_argument(
+        "--into",
+        type=str,
+        dest="combine_into",
+        default=None,
+        metavar="SESSION",
+        help="The session that receives the combined history (used with --combine).",
+    )
+    sessions_parser.add_argument(
         "--yes",
         "-y",
         action="store_true",
@@ -1911,6 +1930,171 @@ def _rename_session(
     return 0
 
 
+def _combine_sessions(
+    identifiers: list,
+    target_identifier: str,
+    sessions_dir: str,
+    assume_yes: bool = False,
+    dry_run: bool = False,
+) -> int:
+    """Merge several sessions into one, then delete the merged-away ones.
+
+    Shared by ``onit sessions --combine`` and the ``\\combine`` chat command's
+    CLI twin.  The turns of every donor are appended to the target's JSONL in
+    the order the identifiers were typed, the donors' index entries and files
+    are removed, and the target keeps its name and id -- so
+    ``onit --resume-session <target>`` continues the combined history.
+    """
+    from .sessions import (
+        _load_index,
+        _save_index,
+        delete_session,
+        list_sessions,
+        normalize_tag,
+        resolve_session_choice,
+    )
+
+    name = normalize_tag(target_identifier)
+    if not name:
+        print("Error: the combined session name cannot be empty.", file=sys.stderr)
+        return 1
+
+    # Resolve every identifier up front and refuse the whole command if any
+    # one of them is wrong: merging two of three and leaving the third behind
+    # is not what anyone who typed three names meant.
+    rows = list_sessions(sessions_dir, limit=None)
+    row_of = {r["session_id"]: i + 1 for i, r in enumerate(rows)}
+    resolved = []
+    seen = {}
+    for identifier in identifiers:
+        candidates = []
+        sid = resolve_session_choice(identifier, sessions_dir, limit=None, candidates=candidates)
+        if not sid and candidates:
+            print(f"Error: '{identifier}' matches {len(candidates)} sessions:", file=sys.stderr)
+            for cand in candidates:
+                print(f"  {cand['tag']}  ({cand['session_id'][:8]})", file=sys.stderr)
+            print("Use the # from 'onit sessions', or more of the name.", file=sys.stderr)
+            return 1
+        if not sid:
+            print(f"Error: no session matches '{identifier}'.", file=sys.stderr)
+            print("Run 'onit sessions' to see what is there.", file=sys.stderr)
+            return 1
+        if sid in seen:
+            print(
+                f"Error: '{identifier}' and '{seen[sid]}' are the same session "
+                f"({sid[:8]}).  List each session once.",
+                file=sys.stderr,
+            )
+            return 1
+        seen[sid] = identifier
+        resolved.append(sid)
+
+    target_candidates = []
+    target_sid = resolve_session_choice(
+        target_identifier, sessions_dir, limit=None, candidates=target_candidates
+    )
+    if not target_sid and target_candidates:
+        print(
+            f"Error: the target name '{target_identifier}' matches "
+            f"{len(target_candidates)} sessions; pick one with its #.",
+            file=sys.stderr,
+        )
+        return 1
+    if not target_sid:
+        print(f"Error: no session matches '{target_identifier}'.", file=sys.stderr)
+        return 1
+    if target_sid not in seen:
+        print(
+            "Error: the target must be one of the sessions being combined -- "
+            "otherwise its turns would be lost.  Include it in the list.",
+            file=sys.stderr,
+        )
+        return 1
+
+    donors = [sid for sid in resolved if sid != target_sid]
+    if not donors:
+        print("Error: nothing to combine -- only one session was named.", file=sys.stderr)
+        return 1
+
+    index = _load_index(sessions_dir)
+    target_row = row_of[target_sid]
+
+    if dry_run:
+        print("Would merge into " + f"{index[target_sid].get('tag', target_sid[:8])!r}:")
+        for sid in donors:
+            print(f"  {index[sid].get('tag', sid[:8])!r}  ({sid[:8]})  then delete it")
+        return 0
+
+    if not assume_yes:
+        print("Combining:")
+        for sid in donors:
+            print(f"  {index[sid].get('tag', sid[:8])}  ({sid[:8]})")
+        print(f"into {index[target_sid].get('tag', target_sid[:8])}  ({target_sid[:8]})")
+        try:
+            answer = input(f"Merge {len(donors)} session(s) and delete the originals? [y/N] ")
+        except EOFError:
+            print(
+                "\nNo answer, so nothing was combined.  Pass --yes to skip the question.",
+                file=sys.stderr,
+            )
+            return 1
+        if answer.strip().lower() not in ("yes", "y"):
+            print("Cancelled.")
+            return 0
+
+    # Append donors to the target's file, then drop the donors.  Read each
+    # donor fully before touching anything, so a failure part way leaves both
+    # files intact.
+    donor_paths = [os.path.join(sessions_dir, f"{sid}.jsonl") for sid in donors]
+    donor_lines = []
+    for sid, path in zip(donors, donor_paths):
+        lines = []
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as f:
+                lines = [line for line in f if line.strip()]
+        if not lines:
+            print(
+                f"Error: session {index[sid].get('tag', sid[:8])} has no readable history; "
+                "nothing was changed.",
+                file=sys.stderr,
+            )
+            return 1
+        donor_lines.append((sid, lines))
+
+    target_path = os.path.join(sessions_dir, f"{target_sid}.jsonl")
+    with open(target_path, "a", encoding="utf-8") as f:
+        for _, lines in donor_lines:
+            for line in lines:
+                if not line.endswith("\n"):
+                    line += "\n"
+                f.write(line)
+
+    for sid in donors:
+        delete_session(sid, sessions_dir)
+
+    # The turn count in the index is what the table shows; recompute it from
+    # the merged file rather than carrying arithmetic through the append.
+    # The index is re-read here: delete_session already rewrote it without
+    # the donors, so saving the copy loaded above would resurrect them.
+    index = _load_index(sessions_dir)
+    try:
+        with open(target_path, "r", encoding="utf-8") as f:
+            turns = sum(1 for line in f if line.strip())
+    except OSError:
+        turns = None
+    if turns is not None and target_sid in index:
+        index[target_sid]["turns"] = turns
+        _save_index(index, sessions_dir)
+
+    print(
+        f"Combined {len(donors)} session(s) into '{index[target_sid].get('tag', target_sid[:8])}'."
+    )
+    print(
+        f"Continue it with: onit --resume-session '{index[target_sid].get('tag', target_sid[:8])}'"
+    )
+    return 0
+
+
 def _parse_and_resolve_config(args: argparse.Namespace) -> dict:
     """Load the config file, merge setup defaults, and apply CLI overrides.
 
@@ -2401,6 +2585,24 @@ def main():
         if args.rename:
             identifier, new_name = args.rename
             code = _rename_session(identifier, new_name, sessions_dir)
+            if code:
+                sys.exit(code)
+            return
+        if args.combine:
+            if not args.combine_into:
+                print(
+                    "Error: --combine needs --into, the session that keeps the "
+                    "merged history.  Example: onit sessions --combine reward "
+                    "reward-2 reward-3 --into reward",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            code = _combine_sessions(
+                list(args.combine),
+                args.combine_into,
+                sessions_dir,
+                assume_yes=assume_yes,
+            )
             if code:
                 sys.exit(code)
             return
