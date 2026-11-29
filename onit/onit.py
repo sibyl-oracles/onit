@@ -19,7 +19,6 @@ OnIt: An agent harness for task automation and assistance.
 
 import asyncio
 import os
-import sys
 import re
 import time
 import yaml
@@ -2693,39 +2692,11 @@ class OnIt(BaseModel):
             return self.chat_ui.format_meta(elapsed_secs, _tok_s)
         return f"{elapsed_secs:.2f}s"
 
-    async def _watch_interrupt(
-        self, loop: asyncio.AbstractEventLoop, interrupt_event: asyncio.Event
-    ) -> None:
-        """Read one line while a turn runs; a bare Enter sets ``interrupt_event``.
-
-        Runs in a thread so the asyncio loop stays free.  Any typed text is
-        discarded — only a bare Enter interrupts.  The readline outliving its
-        watcher (the event fires some other way, or the turn finishes) is
-        harmless: the next prompt re-enters raw mode and reads the terminal
-        afresh, and this thread's result is simply dropped.
-        """
-        try:
-            line = await loop.run_in_executor(None, sys.stdin.readline)
-            if line.strip() == "":
-                interrupt_event.set()
-        except Exception:
-            pass
-
     async def client_to_agent(self) -> None:
         """Handle client to agent communication"""
 
         agent_task = None
         loop = asyncio.get_event_loop()
-
-        # Enter-to-interrupt: while a turn is running the terminal is not
-        # being read anywhere, so a keypress would sit in the tty buffer
-        # until the next prompt.  A watcher task reads one line in a thread
-        # and records a bare Enter as a request to cancel the running turn.
-        # Web mode is excluded — its stdin belongs to the browser, not the
-        # terminal.
-        interrupt_event: asyncio.Event | None = None
-        if not self.web:
-            interrupt_event = asyncio.Event()
 
         while True:
             task = await self._get_user_task(loop)
@@ -2780,31 +2751,12 @@ class OnIt(BaseModel):
                 await self.input_queue.put(instruction)
 
                 final_answer_task = asyncio.create_task(self.output_queue.get())
-                if interrupt_event is not None:
-                    interrupt_event.clear()
-                    watcher = asyncio.create_task(self._watch_interrupt(loop, interrupt_event))
-                    done, _ = await asyncio.wait(
-                        [final_answer_task, watcher],
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    watcher.cancel()
-                    for t in {watcher, final_answer_task} - done:
-                        t.cancel()
-                    if interrupt_event.is_set() and final_answer_task not in done:
-                        # Bare Enter while the turn runs: cancel it.
-                        agent_task.cancel()
-                        try:
-                            await agent_task
-                        except asyncio.CancelledError:
-                            pass
-                        self.chat_ui.add_message("system", "Interrupted.")
-                        break  # leave the retry loop; back to the input prompt
-                else:
-                    done, pending = await asyncio.wait(
-                        [final_answer_task], return_when=asyncio.FIRST_COMPLETED
-                    )
-                    for t in pending:
-                        t.cancel()
+                done, pending = await asyncio.wait(
+                    [final_answer_task], return_when=asyncio.FIRST_COMPLETED
+                )
+
+                for t in pending:
+                    t.cancel()
 
                 response = final_answer_task.result()
 
