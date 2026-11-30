@@ -6,6 +6,7 @@ arrow keys, backspace, delete and redraws stay correct after a wrap.
 """
 
 import io
+import os
 import shutil
 from contextlib import redirect_stdout
 
@@ -17,15 +18,9 @@ from onit.ui.text import ChatUI
 @pytest.fixture(autouse=True)
 def fixed_width(monkeypatch):
     """Pin the terminal width so wrap math is deterministic."""
-    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a, **k: os(width=20, height=24))
-
-
-class os:
-    """Minimal namedtuple-like stand-in for os.terminal_size."""
-
-    def __init__(self, width, height):
-        self.columns = width
-        self.lines = height
+    monkeypatch.setattr(
+        shutil, "get_terminal_size", lambda *a, **k: os.terminal_size((20, 24))
+    )
 
 
 PROMPT = "\u27a4 "  # "➤ " — 2 columns wide
