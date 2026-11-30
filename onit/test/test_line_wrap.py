@@ -18,9 +18,7 @@ from onit.ui.text import ChatUI
 @pytest.fixture(autouse=True)
 def fixed_width(monkeypatch):
     """Pin the terminal width so wrap math is deterministic."""
-    monkeypatch.setattr(
-        shutil, "get_terminal_size", lambda *a, **k: os.terminal_size((20, 24))
-    )
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a, **k: os.terminal_size((20, 24)))
 
 
 PROMPT = "\u27a4 "  # "➤ " — 2 columns wide
