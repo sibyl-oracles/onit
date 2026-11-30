@@ -346,7 +346,11 @@ class _EnterWatcher:
                     # text, not asking to stop — discard it all and keep
                     # watching.  What they press after the turn ends is still
                     # in the fd, because raw mode never buffered it away.
-                    if chunk == b"\r" or chunk == b"\n":
+                    # Ctrl+C counts as asking to stop: ISIG is cleared in raw
+                    # mode, so it arrives here as a plain 0x03 rather than a
+                    # signal, and letting it be discarded would leave a turn
+                    # that only a bare Enter (or killing the process) ends.
+                    if chunk in (b"\r", b"\n", b"\x03"):
                         loop_call_soon(interrupt_event.set)
                         return
         finally:
@@ -1191,6 +1195,15 @@ class OnIt(BaseModel):
                             not self.chat_ui.input_history or self.chat_ui.input_history[-1] != task
                         ):
                             self.chat_ui.input_history.append(task)
+                        # Put the conversation back on the panel too: the
+                        # JSONL is the only record a resumed session has, and
+                        # history entries that exist only for arrow keys leave
+                        # the person staring at an empty chat after resume.
+                        response = str(entry.get("response", "") or "").strip()
+                        if task:
+                            self.chat_ui.add_message("user", task)
+                        if response:
+                            self.chat_ui.add_message("assistant", response)
 
     def _describe_session_to_ui(self) -> None:
         """Tell the terminal UI which session it is reporting into.
@@ -2810,6 +2823,65 @@ class OnIt(BaseModel):
                 _stale.close()
             self.pending_deep_checks.clear()
 
+    def _save_interrupted_turn(self, task: str) -> None:
+        """Persist a turn the user interrupted before it finished.
+
+        The save for a completed turn happens in _handle_successful_response,
+        which an interrupt skips entirely — so without this, the typed task
+        and whatever the model streamed so far exist nowhere on disk, and
+        resuming the session replays only the older history.  Appended here,
+        once, at the moment of the interrupt: a single JSONL write at a turn
+        boundary, no per-keystroke or per-token work on the UI's path.
+
+        The partial answer is taken from the UI's streaming buffer (the only
+        place it lives) when the front end kept one — the terminal UI's
+        ``_streaming_content``, or the callback adapter's ``_content`` — and
+        tag-stripped the same way stream_end() strips it.  A turn cut off
+        before any prose simply saves with an empty response, which still
+        records that the question was asked.
+        """
+        try:
+            partial = getattr(self.chat_ui, "_streaming_content", None)
+            if not partial:
+                partial = getattr(self.chat_ui, "_content", None)
+            partial = partial or ""
+            partial = re.sub(r"</?(?:answer|think|stop)>", "", partial, flags=re.IGNORECASE).strip()
+            # Hand the buffer back empty: the turn is over, and a stale
+            # partial must not leak into the next turn's stream_end().
+            for _attr in ("_streaming_content", "_content"):
+                if hasattr(self.chat_ui, _attr):
+                    try:
+                        setattr(self.chat_ui, _attr, "")
+                    except Exception:
+                        pass
+            with open(self.session_path, "a", encoding="utf-8") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            "task": task,
+                            "response": partial,
+                            # Wall-clock: an interrupt can happen when no
+                            # event loop time is reachable (and the two are
+                            # never mixed in one file — chat() saves
+                            # loop-time, this saves unix time, but nothing
+                            # downstream subtracts across entries).
+                            "timestamp": time.time(),
+                            "interrupted": True,
+                        }
+                    )
+                    + "\n"
+                )
+            try:
+                from .sessions import update_session
+
+                _dir = os.path.dirname(self.session_path)
+                update_session(self.session_id, task=task, sessions_dir=_dir)
+                self._refresh_session_label(self.session_id, _dir)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
     def _format_elapsed_time(self, elapsed_secs: float) -> str:
         """Format elapsed time string, including tokens/sec if available."""
         # Same accounting the streamed footer used, so re-rendering a message
@@ -2842,6 +2914,10 @@ class OnIt(BaseModel):
                 if not self.web:
                     self.chat_ui.console.print("Exiting chat session...", style="warning")
                 if agent_task and not agent_task.done():
+                    # Ctrl+C (or "exit") while a turn still runs: save what
+                    # the turn had so far, so resuming the session shows it
+                    # instead of silently dropping the question.
+                    self._save_interrupted_turn(task)
                     agent_task.cancel()
                 self.cancel_background_checks()
                 break
@@ -2900,6 +2976,7 @@ class OnIt(BaseModel):
                         # Bare Enter mid-turn: cancel the run and tell the
                         # model's turn to stop.  The reply path below is
                         # skipped; the prompt comes straight back.
+                        self._save_interrupted_turn(task)
                         agent_task.cancel()
                         self.chat_ui.add_message("system", "Interrupted.")
                         break
@@ -2936,6 +3013,7 @@ class OnIt(BaseModel):
                         final_answer_task = asyncio.create_task(self.output_queue.get())
                         await self._wait_turn(final_answer_task, interrupt_event, agent_task)
                         if interrupt_event.is_set():
+                            self._save_interrupted_turn(task)
                             agent_task.cancel()
                             self.chat_ui.add_message("system", "Interrupted.")
                             # Same turn interrupted again: fall through to

@@ -25,9 +25,11 @@ import asyncio
 import getpass
 import json
 import os
+import shutil
 import sys
 import time
 import threading
+import unicodedata
 
 if sys.platform != "win32":
     import tty
@@ -1808,7 +1810,12 @@ class ChatUI:
 
     @staticmethod
     def _redraw_line(prompt: str, current_input: list[str], prev_lines: int = 1) -> int:
-        """Clear and redraw the prompt with the given input (supports multiline).
+        """Clear and redraw the prompt with the given input.
+
+        `prev_lines` is the number of *display* rows the previous render
+        occupied, including terminal soft-wrap rows (computed via
+        ChatUI._display_rows), so wrapped input is fully erased before
+        repainting.
 
         Returns:
             Number of display lines used.
@@ -1825,7 +1832,113 @@ class ChatUI:
         for line in lines[1:]:
             sys.stdout.write(f"\r\n\033[1;32m  \033[0m{line}")
         sys.stdout.flush()
-        return len(lines)
+        # Count display rows the way the terminal will render them,
+        # including soft-wrap of long logical lines.
+        return ChatUI._display_rows(text, prompt)
+
+    # ------------------------------------------------------------------
+    # Soft-wrap-aware layout helpers.
+    #
+    # The terminal wraps any logical line that exceeds the screen width;
+    # a logical line therefore occupies one or more *display* rows. The
+    # helpers below keep the editor's model of those rows in sync with
+    # what the terminal actually shows, so cursor movement, backspace,
+    # delete and full redraws stay correct after the line wraps.
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _str_width(s: str) -> int:
+        """Display width of a string in terminal columns.
+
+        Wide East-Asian characters and emoji count 2 columns, combining
+        marks count 0, everything else 1. Only a rough approximation of
+        terminal behavior, but far better than len().
+        """
+        width = 0
+        for ch in s:
+            if unicodedata.combining(ch):
+                continue
+            width += 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+        return width
+
+    @classmethod
+    def _prompt_width(cls, prompt: str) -> int:
+        """Columns the prompt occupies on screen (ANSI-free, no escapes)."""
+        return cls._str_width(re.sub(r"\033\[[0-9;?]*[a-zA-Z]", "", prompt))
+
+    @classmethod
+    def _screen_pos(cls, text: str, prompt: str, index: int) -> tuple[int, int]:
+        """(row, col) on screen of the character boundary at `index`.
+
+        `text` may contain explicit newlines; each starts a new logical
+        line with the continuation indent applied. Rows count from 0 at
+        the start of the first logical line.
+        """
+        cols = shutil.get_terminal_size().columns
+        prompt_w = cls._prompt_width(prompt)
+        row = 0
+        col = prompt_w
+        for i, ch in enumerate(text):
+            if i >= index:
+                break
+            if ch == "\n":
+                row += 1
+                col = 2  # continuation indent "  "
+                continue
+            w = (
+                2
+                if (not unicodedata.combining(ch) and unicodedata.east_asian_width(ch) in "WF")
+                else 1
+            )
+            if col + w > cols:  # terminal soft-wraps here
+                row += 1
+                col = 0
+            col += w
+        return row, col
+
+    @classmethod
+    def _display_rows(cls, text: str, prompt: str) -> int:
+        """Total number of display rows `prompt + text` occupies."""
+        row, col = cls._screen_pos(text, prompt, len(text))
+        if col >= cls._prompt_width("  ") and text.endswith("\n"):
+            row += 1  # trailing newline opens an empty continuation line
+        return row + 1
+
+    @classmethod
+    def _move_cursor(cls, text: str, prompt: str, from_index: int, to_index: int) -> None:
+        """Move the terminal cursor between character indices of `text`.
+
+        Emits only absolute moves (CUU/CUF/CUB + CR), which work across
+        soft-wrap row boundaries -- unlike \\b and relative arrow codes,
+        which the terminal deliberately does not wrap.
+        """
+        if from_index == to_index:
+            return
+        fr, fc = cls._screen_pos(text, prompt, from_index)
+        tr, tc = cls._screen_pos(text, prompt, to_index)
+        out = []
+        if tr < fr:
+            out.append(f"\033[{fr - tr}A")
+        elif tr > fr:
+            out.append(f"\033[{tr - fr}B")
+        out.append("\r")
+        if tc:
+            out.append(f"\033[{tc}C")
+        sys.stdout.write("".join(out))
+
+    @classmethod
+    def _repaint_from(cls, text: str, prompt: str, index: int, from_index: int) -> None:
+        """Repaint everything from character `index` to the end of input.
+
+        Moves the cursor to `index` (coming from `from_index`), then
+        writes the remainder of the line and clears to end of screen --
+        the standard trick that absorbs both shrinkage and growth of the
+        wrapped tail without touching rows above.
+        """
+        cls._move_cursor(text, prompt, from_index, index)
+        sys.stdout.write("".join(text[index:]) + "\033[J")
+        cls._move_cursor(text, prompt, len(text), index)
+        sys.stdout.flush()
 
     def _handle_arrow_keys(
         self,
@@ -1865,13 +1978,15 @@ class ChatUI:
             num_display_lines = self._redraw_line(prompt, current_input, num_display_lines)
 
         elif code == "C" and cursor_pos < len(current_input):  # Right arrow
+            text = "".join(current_input)
+            self._move_cursor(text, prompt, cursor_pos, cursor_pos + 1)
             cursor_pos += 1
-            sys.stdout.write("\033[C")
             sys.stdout.flush()
 
         elif code == "D" and cursor_pos > 0:  # Left arrow
+            text = "".join(current_input)
+            self._move_cursor(text, prompt, cursor_pos, cursor_pos - 1)
             cursor_pos -= 1
-            sys.stdout.write("\033[D")
             sys.stdout.flush()
 
         return current_input, cursor_pos, temp_history_index, saved_input, num_display_lines
@@ -1881,6 +1996,7 @@ class ChatUI:
         current_input: list[str],
         cursor_pos: int,
         fd: int,
+        prompt: str = "",
     ) -> tuple[list[str], int]:
         """Handle the Delete key (ESC [ 3 ~), removing the char at cursor_pos."""
         rlist, _, _ = _select.select([fd], [], [], 0.05)
@@ -1889,9 +2005,8 @@ class ChatUI:
         next3 = os.read(fd, 1).decode("utf-8", errors="replace")
         if next3 == "~" and cursor_pos < len(current_input):
             del current_input[cursor_pos]
-            sys.stdout.write("".join(current_input[cursor_pos:]) + " ")
-            sys.stdout.write("\033[" + str(len(current_input) - cursor_pos + 1) + "D")
-            sys.stdout.flush()
+            text = "".join(current_input)
+            ChatUI._repaint_from(text, prompt, cursor_pos, cursor_pos)
         return current_input, cursor_pos
 
     @staticmethod
@@ -1915,18 +2030,27 @@ class ChatUI:
     def _handle_backspace(
         current_input: list[str],
         cursor_pos: int,
+        prompt: str = "",
     ) -> tuple[list[str], int]:
         """Handle the Backspace key, removing the char before cursor_pos.
+
+        Uses absolute cursor positioning so the move works across the
+        soft-wrap row boundary (\\b alone never wraps to the row above).
 
         Returns:
             Updated (current_input, cursor_pos).
         """
         if cursor_pos > 0:
+            old_text = "".join(current_input)
             cursor_pos -= 1
             del current_input[cursor_pos]
-            sys.stdout.write("\b" + "".join(current_input[cursor_pos:]) + " ")
-            sys.stdout.write("\033[" + str(len(current_input) - cursor_pos + 1) + "D")
-            sys.stdout.flush()
+            text = "".join(current_input)
+            # Step the cursor back over the deleted character using the
+            # layout still on screen (the old text): an absolute move, so
+            # it also works when the deleted char sat at a soft-wrap row
+            # boundary -- unlike \b, which terminals refuse to wrap.
+            ChatUI._move_cursor(old_text, prompt, cursor_pos + 1, cursor_pos)
+            ChatUI._repaint_from(text, prompt, cursor_pos, cursor_pos)
         return current_input, cursor_pos
 
     @staticmethod
@@ -1934,18 +2058,30 @@ class ChatUI:
         char: str,
         current_input: list[str],
         cursor_pos: int,
+        prompt: str = "",
     ) -> tuple[list[str], int]:
         """Insert a printable character at cursor_pos and update the display.
+
+        Fast path: appending at the end of the input only extends the
+        line (the terminal wraps by itself). Inserting mid-line needs a
+        repaint of the shifted tail so the wrapped rows stay in sync.
 
         Returns:
             Updated (current_input, cursor_pos).
         """
+        text_before = "".join(current_input)
         current_input.insert(cursor_pos, char)
         cursor_pos += 1
-        sys.stdout.write(char + "".join(current_input[cursor_pos:]))
-        if cursor_pos < len(current_input):
-            sys.stdout.write("\033[" + str(len(current_input) - cursor_pos) + "D")
-        sys.stdout.flush()
+        if cursor_pos == len(current_input):
+            # Simple append: the terminal soft-wraps on its own.
+            sys.stdout.write(char)
+            sys.stdout.flush()
+        else:
+            # Mid-line insert: repaint the shifted tail, starting one
+            # index back so the freshly inserted char itself is written
+            # (the cursor currently sits *after* it on screen).
+            text = "".join(current_input)
+            ChatUI._repaint_from(text, prompt, cursor_pos - 1, cursor_pos)
         return current_input, cursor_pos
 
     def _input_with_history_unix(self, prompt: str = "➤ ") -> str:
@@ -2076,6 +2212,7 @@ class ChatUI:
                                 current_input,
                                 cursor_pos,
                                 fd,
+                                prompt,
                             )
                         else:
                             # Unrecognised sequence (Home \e[H/\e[1~, End \e[F/\e[4~,
@@ -2087,6 +2224,7 @@ class ChatUI:
                     current_input, cursor_pos = self._handle_backspace(
                         current_input,
                         cursor_pos,
+                        prompt,
                     )
 
                 elif " " <= char <= "~":  # Printable characters
@@ -2094,6 +2232,7 @@ class ChatUI:
                         char,
                         current_input,
                         cursor_pos,
+                        prompt,
                     )
 
         finally:
