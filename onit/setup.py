@@ -211,8 +211,44 @@ def _save_config(data: dict):
         yaml.dump(data, f, default_flow_style=False, sort_keys=False)
 
 
+_FILE_SECRETS_ENV = "ONIT_ALLOW_FILE_SECRETS"
+
+
+def _file_secrets_allowed() -> bool:
+    """True only when plaintext file secrets are explicitly opted in.
+
+    ~/.onit/secrets.yaml is a plaintext fallback that exists for environments
+    with no OS keychain (e.g. headless servers without gnome-keyring). It is
+    off by default: without this env var set, secrets go to the OS keychain
+    (Secret Service on Linux, Keychain on macOS) or environment variables --
+    never to a readable file.
+    """
+    val = os.environ.get(_FILE_SECRETS_ENV)
+    return bool(val) and val.strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 def _file_store_secret(key: str, value: str):
-    """Fallback: persist secret in ~/.onit/secrets.yaml (owner-only perms)."""
+    """Fallback: persist secret in ~/.onit/secrets.yaml (owner-only perms).
+
+    Refuses to create the file unless ONIT_ALLOW_FILE_SECRETS is set.
+    """
+    if not _file_secrets_allowed():
+        raise RuntimeError(
+            "No OS keychain available and plaintext file secrets are "
+            f"disabled. To store '{key}', either:\n"
+            "  1. Install a keychain backend and the keyring package:\n"
+            "       sudo apt install gnome-keyring libsecret-1-0\n"
+            "       pip install keyring\n"
+            "  2. Set the secret as an environment variable "
+            f"({_SECRET_ENV_MAP.get(key, 'see onit docs')}).\n"
+            "  3. Explicitly opt in to plaintext file storage by setting "
+            f"{_FILE_SECRETS_ENV}=1 (not recommended)."
+        )
     os.makedirs(CONFIG_DIR, exist_ok=True)
     data = {}
     if os.path.isfile(_SECRETS_PATH):
@@ -256,7 +292,7 @@ def delete_secret(key: str):
             keyring.delete_password(SERVICE_NAME, key)
         except Exception:
             pass
-    if os.path.isfile(_SECRETS_PATH):
+    if _file_secrets_allowed() and os.path.isfile(_SECRETS_PATH):
         try:
             with open(_SECRETS_PATH, "r") as f:
                 data = yaml.safe_load(f) or {}
@@ -288,7 +324,7 @@ def get_secret(key: str) -> str | None:
                 return val
         except Exception:
             pass
-    return _file_get_secret(key)
+    return _file_get_secret(key) if _file_secrets_allowed() else None
 
 
 # ── Per-endpoint API keys ───────────────────────────────────────────
@@ -739,11 +775,14 @@ def known_endpoints(config: dict) -> list[dict]:
 
 
 def _file_secrets_names() -> list[str]:
-    """The secret names in the 0600 fallback file — [] when it is absent.
+    """The secret names in the 0600 fallback file — [] unless opted in.
 
-    Reading only the names, never the values: the point is to find which
-    endpoints have a key stored, not to print the keys.
+    Returns [] when the file is absent OR when plaintext file secrets are
+    not explicitly enabled (ONIT_ALLOW_FILE_SECRETS), so an existing file
+    is not surfaced anywhere in the UI.
     """
+    if not _file_secrets_allowed():
+        return []
     try:
         if os.path.isfile(_SECRETS_PATH):
             with open(_SECRETS_PATH, "r") as f:
@@ -1369,12 +1408,23 @@ def run_setup(show_only: bool = False):
         return
 
     if not KEYRING_AVAILABLE:
-        print(
-            "Warning: 'keyring' package not installed. "
-            "Secrets will be stored in plaintext in the config file.",
-            file=sys.stderr,
-        )
-        print("Install it with: pip install keyring\n", file=sys.stderr)
+        if _file_secrets_allowed():
+            print(
+                "Warning: 'keyring' package not installed. "
+                "Secrets will be stored in plaintext in the config file.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "Warning: no OS keychain available (keyring package or "
+                "Secret Service). Secrets cannot be stored and will be "
+                "skipped.\n"
+                "  Fix: sudo apt install gnome-keyring libsecret-1-0 "
+                "&& pip install keyring\n"
+                f"  Or set {_FILE_SECRETS_ENV}=1 to allow the plaintext "
+                "file fallback (not recommended).",
+                file=sys.stderr,
+            )
 
     print("\n  OnIt Setup")
     print("  " + "─" * 50)

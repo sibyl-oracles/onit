@@ -84,6 +84,7 @@ def _no_real_secrets(monkeypatch, tmp_path):
 
     monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", False)
     monkeypatch.setattr(setup_mod, "_SECRETS_PATH", str(tmp_path / "secrets.yaml"))
+    monkeypatch.delenv("ONIT_ALLOW_FILE_SECRETS", raising=False)
 
 
 # ---------------------------------------------------------------------------
