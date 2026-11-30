@@ -287,7 +287,9 @@ def store_secret(key: str, value: str):
         _file_store_secret(key, value)
     except RuntimeError as exc:
         if keyring_error is not None:
-            raise RuntimeError(f"{exc}\n\n(OS keychain attempt failed: {keyring_error})") from keyring_error
+            raise RuntimeError(
+                f"{exc}\n\n(OS keychain attempt failed: {keyring_error})"
+            ) from keyring_error
         raise
 
 
