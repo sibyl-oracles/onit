@@ -276,13 +276,19 @@ def _file_get_secret(key: str) -> str | None:
 
 def store_secret(key: str, value: str):
     """Store a secret in the OS keychain, falling back to file storage."""
+    keyring_error: Exception | None = None
     if KEYRING_AVAILABLE:
         try:
             keyring.set_password(SERVICE_NAME, key, value)
             return
-        except Exception:
-            pass
-    _file_store_secret(key, value)
+        except Exception as exc:
+            keyring_error = exc
+    try:
+        _file_store_secret(key, value)
+    except RuntimeError as exc:
+        if keyring_error is not None:
+            raise RuntimeError(f"{exc}\n\n(OS keychain attempt failed: {keyring_error})") from keyring_error
+        raise
 
 
 def delete_secret(key: str):
