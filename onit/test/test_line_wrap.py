@@ -17,7 +17,7 @@ from onit.ui.text import ChatUI
 @pytest.fixture(autouse=True)
 def fixed_width(monkeypatch):
     """Pin the terminal width so wrap math is deterministic."""
-    monkeypatch.setattr(shutil, "get_terminal_size", lambda: os(width=20, height=24))
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a, **k: os(width=20, height=24))
 
 
 class os:
