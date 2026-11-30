@@ -619,6 +619,7 @@ class TestKnownEndpoints:
 
     def test_a_stored_key_makes_its_host_known(self, monkeypatch, tmp_path):
         monkeypatch.setattr(setup_mod, "_SECRETS_PATH", str(tmp_path / "secrets.yaml"))
+        monkeypatch.setenv("ONIT_ALLOW_FILE_SECRETS", "1")
         setup_mod._file_store_secret("endpoint_key:http://stored:9999/v1", "sk-test")
         eps = setup_mod.known_endpoints({"serving": {"host": "http://a:8000/v1"}})
         stored = [e for e in eps if e["host"] == "http://stored:9999/v1"]
@@ -1029,3 +1030,59 @@ class TestMultipleOllamaKeys:
         monkeypatch.setattr(setup_mod, "_load_config", lambda: {})
         setup_mod.show_config()
         assert "Additional Ollama API key" not in capsys.readouterr().out
+
+
+class TestFileSecretsOptIn:
+    """The plaintext secrets.yaml fallback never activates by default.
+
+    Deleting ~/.onit/secrets.yaml must be enough to be rid of it: with no
+    OS keychain, secrets either go to the keychain, to env vars, or nowhere
+    -- the file is only written when ONIT_ALLOW_FILE_SECRETS is set.
+    """
+
+    def _patch(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", False)
+        monkeypatch.setattr(setup_mod, "_SECRETS_PATH", tmp_path / "secrets.yaml")
+        monkeypatch.delenv("ONIT_ALLOW_FILE_SECRETS", raising=False)
+        # env vars outrank the keychain and the file; clear the mapped one
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+    def test_store_refuses_without_opt_in(self, monkeypatch, tmp_path):
+        self._patch(monkeypatch, tmp_path)
+        with pytest.raises(RuntimeError, match="ONIT_ALLOW_FILE_SECRETS"):
+            setup_mod.store_secret("github_token", "ghp-x")
+
+    def test_no_file_is_created_without_opt_in(self, monkeypatch, tmp_path):
+        self._patch(monkeypatch, tmp_path)
+        with pytest.raises(RuntimeError):
+            setup_mod.store_secret("github_token", "ghp-x")
+        assert not (tmp_path / "secrets.yaml").exists()
+
+    def test_get_reads_nothing_without_opt_in(self, monkeypatch, tmp_path):
+        self._patch(monkeypatch, tmp_path)
+        (tmp_path / "secrets.yaml").write_text("github_token: ghp-x\n")
+        assert setup_mod.get_secret("github_token") is None
+
+    def test_names_hidden_without_opt_in(self, monkeypatch, tmp_path):
+        self._patch(monkeypatch, tmp_path)
+        (tmp_path / "secrets.yaml").write_text("endpoint_key:http://x:1/v1: k\n")
+        assert setup_mod._file_secrets_names() == []
+
+    def test_opt_in_restores_the_fallback(self, monkeypatch, tmp_path):
+        self._patch(monkeypatch, tmp_path)
+        monkeypatch.setenv("ONIT_ALLOW_FILE_SECRETS", "1")
+        setup_mod.store_secret("github_token", "ghp-x")
+        assert (tmp_path / "secrets.yaml").is_file()
+        assert setup_mod.get_secret("github_token") == "ghp-x"
+        assert setup_mod._file_secrets_names() == ["github_token"]
+        setup_mod.delete_secret("github_token")
+        assert setup_mod.get_secret("github_token") is None
+
+    def test_opt_in_value_variants(self, monkeypatch, tmp_path):
+        self._patch(monkeypatch, tmp_path)
+        for v in ("1", "true", "YES", "on", " True "):
+            monkeypatch.setenv("ONIT_ALLOW_FILE_SECRETS", v)
+            assert setup_mod._file_secrets_allowed() is True
+        for v in ("", "0", "false", "no", "off", "2"):
+            monkeypatch.setenv("ONIT_ALLOW_FILE_SECRETS", v)
+            assert setup_mod._file_secrets_allowed() is False

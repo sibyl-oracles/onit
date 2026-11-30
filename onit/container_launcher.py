@@ -10,7 +10,8 @@ filesystem / apt / pip operations stay off the host. The launcher:
     (generous /tmp + /dev/shm, high pids-limit, unlimited memory by default)
     and no host mounts beyond the user's config/secrets (read-only), a named
     data volume, and any ``--container-mount`` bind mounts.
-  * Bridges host secrets (OS keychain / ``~/.onit/secrets.yaml``) into the
+  * Bridges host secrets (OS keychain, or the plaintext ``~/.onit/secrets.yaml``
+    fallback when explicitly opted in via ``ONIT_ALLOW_FILE_SECRETS``) into the
     container as ephemeral env vars, never baked into the image.
   * Proxies signals so Ctrl-C tears the container down cleanly.
 
@@ -33,8 +34,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Secret keys bridged from host keychain/secrets.yaml into the container env.
-# Kept in sync with onit/setup.py SECRETS entries that have an env_var name.
+# Secret keys bridged from the host keychain into the container env (the
+# plaintext secrets.yaml file is only used when explicitly opted in via
+# ONIT_ALLOW_FILE_SECRETS). Kept in sync with onit/setup.py SECRETS entries that have an env_var name.
 # Per-endpoint API keys are bridged separately — their env var is derived from
 # the endpoint's URL, so they cannot be listed ahead of time.
 _SECRET_ENV_KEYS = [
@@ -257,15 +259,31 @@ def _collect_endpoint_key_env() -> list[str]:
 
 
 def _config_mount_args() -> list[str]:
-    """Mount ``~/.onit/config.yaml`` and ``secrets.yaml`` read-only if present."""
+    """Mount ``~/.onit/config.yaml`` (and secrets.yaml, if opted in) read-only.
+
+    The plaintext ``secrets.yaml`` fallback is only mounted when
+    ``ONIT_ALLOW_FILE_SECRETS`` is set (see onit.setup._file_secrets_allowed):
+    by default secrets reach the container as env vars bridged from the host
+    keychain, so the plaintext file never needs to exist.
+    """
     mounts: list[str] = []
     onit_dir = Path(os.path.expanduser("~/.onit"))
     cfg = onit_dir / "config.yaml"
     if cfg.is_file():
         mounts.extend(["-v", f"{cfg}:/home/onit/.onit/config.yaml:ro"])
-    secrets = onit_dir / "secrets.yaml"
-    if secrets.is_file():
-        mounts.extend(["-v", f"{secrets}:/home/onit/.onit/secrets.yaml:ro"])
+    try:  # importable as a package module or, in tests, on its own
+        from .setup import _file_secrets_allowed
+    except ImportError:
+        try:
+            from onit.setup import _file_secrets_allowed
+        except Exception:
+            return mounts
+    except Exception:
+        return mounts
+    if _file_secrets_allowed():
+        secrets = onit_dir / "secrets.yaml"
+        if secrets.is_file():
+            mounts.extend(["-v", f"{secrets}:/home/onit/.onit/secrets.yaml:ro"])
     return mounts
 
 
