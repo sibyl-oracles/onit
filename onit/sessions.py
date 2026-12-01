@@ -906,7 +906,7 @@ def format_sessions_table(sessions: list, total: int | None = None) -> str:
     was printed next to.
     """
     if not sessions:
-        return "No sessions found.\nStart one with: onit --new-session"
+        return "No sessions found.\nStart one with: onit --session"
 
     width = max((len(s.get("tag") or "(unnamed)") for s in sessions), default=len("Name"))
     width = max(width, len("Name"))
