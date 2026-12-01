@@ -36,6 +36,7 @@ import logging
 import os
 
 from .config import recording_enabled, trajectory_dir
+from ..lib.secrets import redact_deep as _redact_secrets
 from .trajectory import _UNSAFE_NAME, KIND_EVENT, _now, session_file
 
 logger = logging.getLogger(__name__)
@@ -87,10 +88,13 @@ def record_event(
         "schema": 1,
         "kind": KIND_EVENT,
         "event": str(event),
-        "subject": str(subject) if subject else None,
+        "subject": _redact_secrets(subject) if subject else None,
         "ts": _now(),
         "source": str(source),
-        "detail": detail or {},
+        # Detail is loop-authored but can quote task or tool text, which is
+        # where a pasted credential travels.  Redact the whole structure at
+        # the write site like every other on-disk record.
+        "detail": _redact_secrets(detail or {}),
     }
     sid = _safe_session(session_id) if session_id else "loop"
     path = session_file(sid, config_data)

@@ -18,7 +18,7 @@ positives cost a bracketed placeholder in a transcript, which is cheap.
 
 import re
 
-__all__ = ["redact", "contains_secret"]
+__all__ = ["redact", "redact_deep", "contains_secret"]
 
 # Each entry: (label, compiled pattern).  Order matters only for which label
 # wins; every match is replaced regardless.
@@ -66,6 +66,22 @@ def redact(text: str | None) -> str:
     for label, pattern in _PATTERNS:
         out = pattern.sub(f"[REDACTED:{label}]", out)
     return out
+
+
+def redact_deep(value):
+    """Redact every string in a nested structure, preserving its shape.
+
+    For stores whose readers expect a dict or list, not text: walking the
+    structure keeps the JSON contract intact while applying the same patterns
+    to every string inside it.
+    """
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {k: redact_deep(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_deep(v) for v in value]
+    return value
 
 
 def contains_secret(text: str | None) -> bool:

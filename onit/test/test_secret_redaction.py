@@ -150,3 +150,59 @@ class TestRunState:
         # was held in memory.
         assert loaded.tool_call_history[0][0] == "bash"
         assert FAKE_GITHUB_TOKEN not in loaded.tool_call_history[0][1]
+
+
+class TestTrajectoryToolArgs:
+    """describe_tool_call must not persist a credential even when the
+    deployment opted into keeping argument values."""
+
+    def test_args_redacted_when_redact_is_false(self):
+        from onit.learn.trajectory import describe_tool_call
+
+        record = describe_tool_call(
+            "bash",
+            {"command": f"git push {FAKE_GITHUB_TOKEN}"},
+            ok=True,
+            ms=10,
+            result_chars=0,
+            redact=False,
+        )
+        assert FAKE_GITHUB_TOKEN not in json.dumps(record["args"])
+        assert "[REDACTED:" in record["args"]["command"]
+
+
+class TestLearnEventLog:
+    """record_event must not persist a credential in subject or detail."""
+
+    def test_detail_and_subject_redacted(self, tmp_path, monkeypatch):
+        from onit.learn import trajectory as traj
+        from onit.learn import events
+
+        monkeypatch.setattr(traj, "trajectory_dir", lambda cfg=None: str(tmp_path))
+        # events.py imports session_file/trajectory_dir from trajectory at
+        # module load; patch the name events.py actually uses.
+        monkeypatch.setattr(events, "trajectory_dir", lambda cfg=None: str(tmp_path))
+        events.record_event(
+            event="test_event",
+            subject=f"rotate {FAKE_GITHUB_TOKEN}",
+            session_id="11111111-2222-3333-4444-555555555555",
+            detail={"output": f"pushed with {FAKE_GITHUB_TOKEN}"},
+            config_data={"learn": {"autonomy": "observe"}},
+        )
+        path = tmp_path / "11111111-2222-3333-4444-555555555555.jsonl"
+        line = path.read_text().strip()
+        assert FAKE_GITHUB_TOKEN not in line
+        assert "[REDACTED:" in line
+
+
+class TestRunnerArmResults:
+    """_record_arm_result must not persist a credential from an answer."""
+
+    def test_arm_results_redacted(self, tmp_path):
+        from onit.learn.runner import _record_arm_result
+
+        path = str(tmp_path / "results.json")
+        _record_arm_result(path, [{"id": "1", "answer": f"used {FAKE_OPENROUTER_KEY}"}])
+        text = open(path).read()
+        assert FAKE_OPENROUTER_KEY not in text
+        assert "[REDACTED:" in text
