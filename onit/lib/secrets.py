@@ -18,7 +18,59 @@ positives cost a bracketed placeholder in a transcript, which is cheap.
 
 import re
 
-__all__ = ["redact", "redact_deep", "contains_secret"]
+__all__ = [
+    "redact",
+    "redact_deep",
+    "contains_secret",
+    "mask_secret_value",
+    "mask_env_secrets",
+    "mask_output",
+]
+
+# Env-var names whose values must never reach a transcript verbatim.  The
+# value itself may be unguessable by any regex here (custom tokens, opaque
+# passwords), so the defense is name-based: mask the exact string that was
+# assigned to a secret-named variable, whatever its shape.
+_SECRET_ENV_NAME = re.compile(
+    r"(?i)(?:^|_)(api[_-]?key|token|secret|password|passwd|pwd|passwd|"
+    r"access[_-]?key|private[_-]?key|auth|credential|bearer)"
+)
+
+
+def mask_secret_value(value: str) -> str:
+    """Masked form of a secret value for display: prefix plus tail."""
+    if not value:
+        return ""
+    tail = value[-4:] if len(value) > 8 else ""
+    head = value[:3] if len(value) > 12 else ""
+    return (head + "…" if head else "••••") + tail
+
+
+def mask_env_secrets(text: str, env: dict) -> str:
+    """Replace, in ``text``, the exact values of secret-named env vars.
+
+    Complements :func:`redact`: redaction catches credential-shaped text it
+    recognizes; this catches the unrecognizable, by name.  Only values of 8+
+    characters are masked, and only when they appear in ``text`` — short or
+    absent values are ignored so common words never corrupt output.
+    """
+    if not text:
+        return text
+    out = text
+    for name, value in (env or {}).items():
+        if not name or not _SECRET_ENV_NAME.search(name) or not isinstance(value, str):
+            continue
+        if len(value) < 8 or value not in out:
+            continue
+        out = out.replace(value, f"[MASKED:{name}]")
+    return out
+
+
+def mask_output(text: str, env: dict | None = None) -> str:
+    """Full output screen: env-value masking first, then shape redaction."""
+    out = mask_env_secrets(text, env or {})
+    return redact(out)
+
 
 # Each entry: (label, compiled pattern).  Order matters only for which label
 # wins; every match is replaced regardless.

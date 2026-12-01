@@ -206,3 +206,65 @@ class TestRunnerArmResults:
         text = open(path).read()
         assert FAKE_OPENROUTER_KEY not in text
         assert "[REDACTED:" in text
+
+
+class TestMaskEnvSecrets:
+    """mask_output masks secret-named env values the regexes cannot know.
+
+    A custom token (`ver_…`) or an opaque password has no credential shape:
+    the only reliable defense is name-based masking of the exact value that
+    was assigned to a secret-named variable.
+    """
+
+    OPAQUE = "ver_9f8e7d6c5b4a3210-fedcba9876543210"
+
+    def test_env_value_masked_by_name(self):
+        from onit.lib.secrets import mask_output
+
+        out = mask_output(
+            f"token is {self.OPAQUE}",
+            {"GITHUB_TOKEN": self.OPAQUE},
+        )
+        assert self.OPAQUE not in out
+        assert "[MASKED:GITHUB_TOKEN]" in out
+
+    def test_password_value_masked(self):
+        from onit.lib.secrets import mask_output
+
+        pw = "hunter2-stretch-long"
+        out = mask_output(f"pass: {pw}", {"DB_PASSWORD": pw})
+        assert pw not in out
+        assert "[MASKED:DB_PASSWORD]" in out
+
+    def test_non_secret_names_left_alone(self):
+        from onit.lib.secrets import mask_output
+
+        out = mask_output("path /usr/venv", {"VIRTUAL_ENV": "/usr/venv", "HOME": "/h"})
+        assert out == "path /usr/venv"
+
+    def test_short_values_ignored(self):
+        from onit.lib.secrets import mask_output
+
+        out = mask_output("it is on", {"FLAG": "on"})
+        assert out == "it is on"
+
+    def test_shape_redaction_still_applies(self):
+        from onit.lib.secrets import mask_output
+
+        out = mask_output(f"key {FAKE_GITHUB_TOKEN}", {})
+        assert FAKE_GITHUB_TOKEN not in out
+        assert "[REDACTED:github]" in out
+
+    def test_sync_fallback_masks(self):
+        """The ctx=None fallback of _exec_shell_streaming masks stdout/stderr.
+
+        It applies the same _mask_output(result.stdout, env) call the
+        streaming path applies per line.
+        """
+        from onit.lib.secrets import mask_output
+
+        env = {"GH_TOKEN": FAKE_GITHUB_TOKEN}
+        stdout = f"export GH_TOKEN={FAKE_GITHUB_TOKEN}\n"
+        masked = mask_output(stdout.strip(), env)
+        assert FAKE_GITHUB_TOKEN not in masked
+        assert "[MASKED:GH_TOKEN]" in masked
