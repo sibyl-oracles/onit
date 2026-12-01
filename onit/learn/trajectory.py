@@ -40,6 +40,7 @@ import os
 import re
 from datetime import datetime, timezone
 
+from ..lib.secrets import redact as _redact_secrets
 from .config import recording_enabled, trajectory_dir
 
 logger = logging.getLogger(__name__)
@@ -230,8 +231,12 @@ def build_record(
         "owner": owner_hash(owner),
         "model": model,
         "topic_hint": topic_hint,
-        "task": task,
-        "response": response,
+        # Task and response are the model-facing surfaces: a key the user
+        # pasted into the task, or one the model echoed back in the answer,
+        # arrives here verbatim.  The store is read back by later loops, so
+        # nothing credential-shaped may reach disk.
+        "task": _redact_secrets(task),
+        "response": _redact_secrets(response),
         "tools_available": sorted(tools_available or []),
         "trajectory": [_turn_view(t) for t in (metrics.get("turns") or [])],
         "metrics": {k: v for k, v in metrics.items() if k != "turns"},
@@ -326,7 +331,7 @@ def append_rating(
         "turn": int(turn),
         "ts": _now(),
         "rating": normalize_rating(rating),
-        "comment": (comment or "")[:2000] or None,
+        "comment": _redact_secrets((comment or "")[:2000]) or None,
         "source": source,
     }
     return write_record(record, config_data)
