@@ -319,6 +319,15 @@ def _inject_github_credentials(env: dict, tmp_dir: str) -> None:
     time, so the token itself never sits in a file — the askpass path holds
     only the lookup logic.  (It used to embed the token verbatim, leaving it
     at rest in the session tmp dir for the session's lifetime.)
+
+    ~/.git-credentials is also taken off the table: git's plain ``store``
+    helper reads that file before any askpass runs, so a token saved there by
+    some other tool would silently authenticate pushes.  GIT_CONFIG_COUNT /
+    GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n (inherited by every git subprocess,
+    including submodules and nested clones) force the store helper to "".
+    Setting GIT_CONFIG_GLOBAL to /dev/null would be broader but would also
+    drop the container's onit-github helper and user identity; the targeted
+    override keeps those.
     """
     if "GITHUB_TOKEN" not in env:
         try:
@@ -356,6 +365,60 @@ def _inject_github_credentials(env: dict, tmp_dir: str) -> None:
         env["ONIT_GITHUB_TOKEN_FILE"] = token_file
         env["GIT_ASKPASS"] = askpass
         env["GIT_TERMINAL_PROMPT"] = "0"
+
+    _disable_git_credential_store(env)
+
+
+def _disable_git_credential_store(env: dict) -> None:
+    """Neutralize git's ``store`` credential helper, and only that helper.
+
+    ``credential.helper = store`` persists credentials to ~/.git-credentials in
+    plaintext, and git also *reads* that file on demand — a token saved there
+    by another tool authenticates pushes with no prompt and no keychain.  That
+    is exactly the path a saved token took on one of our machines.  The agent's
+    credential path is the askpass script (or the container's onit-github
+    helper); ~/.git-credentials is never one of them.
+
+    Targeted, not blanket: an empty ``credential.helper`` override would clear
+    *every* helper, including the container's onit-github one.  So the user's
+    git config is consulted, and only when a ``store`` entry is present do we
+    clear the helper list and — in container mode, where the Dockerfile
+    installed the onit-github helper — re-add it.  On a host, no helper is
+    needed: auth goes through GIT_ASKPASS.
+
+    GIT_CONFIG_COUNT/KEY_n/VALUE_n config is inherited by every git subprocess
+    (submodules, nested clones included) without touching the user's
+    gitconfig, and later values override earlier ones.
+    """
+    if env.get("ONIT_GIT_STORE_DISABLED"):
+        return
+    try:
+        import subprocess
+
+        probe = subprocess.run(
+            ["git", "config", "--get-all", "credential.helper"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        helpers = [h.strip().lower() for h in (probe.stdout or "").splitlines() if h.strip()]
+    except Exception:
+        helpers = []
+    if not any(h == "store" or h.startswith("store ") for h in helpers):
+        return
+
+    container = os.environ.get("ONIT_CONTAINER") == "1" or os.path.exists(
+        "/usr/local/bin/git-credential-onit-github"
+    )
+    count = int(env.get("GIT_CONFIG_COUNT", "0") or 0)
+    env["GIT_CONFIG_COUNT"] = str(count + (2 if container else 1))
+    # An empty value clears every helper configured so far, store included.
+    env[f"GIT_CONFIG_KEY_{count}"] = "credential.helper"
+    env[f"GIT_CONFIG_VALUE_{count}"] = ""
+    if container:
+        env[f"GIT_CONFIG_KEY_{count + 1}"] = "credential.helper"
+        env[f"GIT_CONFIG_VALUE_{count + 1}"] = "onit-github"
+    env["ONIT_GIT_STORE_DISABLED"] = "1"
 
 
 def _cleanup_askpass(tmp_dir: str) -> None:

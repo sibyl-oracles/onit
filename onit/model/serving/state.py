@@ -49,6 +49,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from ...lib.secrets import redact as _redact_secrets
 from ...lib.text import REFERENCE_ONLY
 
 logger = logging.getLogger(__name__)
@@ -278,7 +279,11 @@ class RunState:
         return {
             "schema": SCHEMA_VERSION,
             "iteration_count": self.iteration_count,
-            "tool_call_history": [list(e) for e in self.tool_call_history],
+            # args_json can carry a credential that was pasted into a tool
+            # argument; the history is persisted next to the session file.
+            "tool_call_history": [
+                [name, _redact_secrets(args_json)] for name, args_json in self.tool_call_history
+            ],
             "planning_continuation_count": self.planning_continuation_count,
             "ack_continuation_count": self.ack_continuation_count,
             "final_continuation_count": self.final_continuation_count,

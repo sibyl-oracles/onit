@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from datetime import datetime, timezone
 
+from .lib.secrets import redact as _redact_secrets
+
 DEFAULT_SESSIONS_DIR = os.path.expanduser("~/.onit/sessions")
 INDEX_FILENAME = "index.json"
 
@@ -359,7 +361,9 @@ def update_session(
     # follows the same rule as the name: a greeting is not what the session was
     # about, and the first message that says something replaces it.
     if task and _needs_name(meta.get("preview"), task, allow_rename=False):
-        meta["preview"] = task[:120]
+        # The preview is shown in the session list and read by machinery;
+        # a key pasted into the first message must not survive here either.
+        meta["preview"] = _redact_secrets(task)[:120]
     if task and _needs_name(meta.get("tag"), task, named_by_user=meta.get("named_by_user", False)):
         options = _auto_tag_candidates(task)
         meta["tag"] = _ensure_unique_tag(
@@ -833,7 +837,7 @@ def rebuild_index(sessions_dir: str = DEFAULT_SESSIONS_DIR) -> dict:
             else None,
             "created": stat.st_birthtime if hasattr(stat, "st_birthtime") else stat.st_mtime,
             "updated": stat.st_mtime,
-            "preview": (first_task[:120] if first_task else None),
+            "preview": (_redact_secrets(first_task[:120]) if first_task else None),
             "turns": turns,
         }
     _save_index(index, sessions_dir)

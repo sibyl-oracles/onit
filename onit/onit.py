@@ -57,6 +57,7 @@ from .type.tools import _transport_for
 from .lib.text import remove_tags
 from .mcp.prompts.prompts import DEFAULT_MAX_DOCUMENTS, build_assistant_instruction
 from .lib.files import has_code_files
+from .lib.secrets import redact as _redact_secrets
 from .contract.protocol import ChatUIProtocol
 from .contract.settings import UISettings
 from .model.serving.chat import (
@@ -2177,8 +2178,8 @@ class OnIt(BaseModel):
         try:
             with open(effective_session_path, "a", encoding="utf-8") as f:
                 session_data = {
-                    "task": task,
-                    "response": response,
+                    "task": _redact_secrets(task),
+                    "response": _redact_secrets(response),
                     "timestamp": asyncio.get_event_loop().time(),
                 }
                 f.write(json.dumps(session_data) + "\n")
@@ -2607,8 +2608,8 @@ class OnIt(BaseModel):
                     try:
                         with open(self.session_path, "a", encoding="utf-8") as f:
                             session_data = {
-                                "task": self.task,
-                                "response": response,
+                                "task": _redact_secrets(self.task),
+                                "response": _redact_secrets(response),
                                 "timestamp": asyncio.get_event_loop().time(),
                             }
                             f.write(json.dumps(session_data) + "\n")
@@ -2793,7 +2794,11 @@ class OnIt(BaseModel):
             self.chat_ui.record_run_stats(self.last_metrics, elapsed=0.0, token_rate=False)
         try:
             with open(self.session_path, "a", encoding="utf-8") as f:
-                session_data = {"task": task, "response": response, "timestamp": loop.time()}
+                session_data = {
+                    "task": _redact_secrets(task),
+                    "response": _redact_secrets(response),
+                    "timestamp": loop.time(),
+                }
                 f.write(json.dumps(session_data) + "\n")
         except Exception:
             pass
