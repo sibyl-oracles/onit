@@ -83,6 +83,7 @@ from onit.mcp.servers.tasks.os.bash.command_policy import (
     evaluate_command as _evaluate_command_policy,
     installs_sealed as _installs_sealed,
 )
+from onit.lib.secrets import mask_output as _mask_output
 from onit.mcp.servers.tasks.os.bash.approvals import (
     BROKER as _APPROVALS,
     DENY as _SCOPE_DENY,
@@ -810,13 +811,18 @@ async def _exec_shell_streaming(
     """
     if ctx is None:
         result = _exec_shell(command, cwd, timeout, base=base)
+        env = _get_sandbox_env(base)
         return {
-            "stdout": result.stdout.strip(),
-            "stderr": result.stderr.strip(),
+            "stdout": _mask_output(result.stdout.strip(), env),
+            "stderr": _mask_output(result.stderr.strip(), env),
             "returncode": result.returncode,
         }
 
     env = _get_sandbox_env(base)
+    # Secret-bearing env values (token, api key, password, ...) must not reach
+    # the transcript: mask them in every line the moment it leaves the pipe,
+    # before it goes to ctx.log or into a collector.
+    _env_for_masking = dict(env)
     if IS_WINDOWS and _BASH_EXE:
         proc = await asyncio.create_subprocess_exec(
             _BASH_EXE,
@@ -843,6 +849,7 @@ async def _exec_shell_streaming(
     async def _read_stream(stream, collector, level):
         async for raw_line in stream:
             line = raw_line.decode("utf-8", errors="replace").rstrip("\n")
+            line = _mask_output(line, _env_for_masking)
             if len(collector) < _MAX_LINES:
                 collector.append(line)
             await ctx.log(level=level, message=line)
@@ -1341,7 +1348,10 @@ def _record_violation(decision: Decision, command: str, base: str | None = None)
             "at": now,
             "time": datetime.now().isoformat(),
             "reason": (decision.reason or "")[:500],
-            "command": (command or "")[:500],
+            # A refused command is echoed back to the model and can carry an
+            # inline credential (curl -H "Authorization: Bearer …"); mask
+            # before it lands in the violation log.
+            "command": _mask_output((command or "")[:500], _get_sandbox_env(base)),
         }
     )
     _VIOLATIONS[scope] = recent
@@ -1368,7 +1378,9 @@ def _refusal(decision: Decision, command: str) -> str:
     """
     payload = {
         "error": decision.reason,
-        "command": command,
+        # Echoed back to the model and into the transcript; a refused command
+        # can carry an inline credential.
+        "command": _mask_output(command, _get_sandbox_env()),
         "status": "blocked",
         "retryable": False,
         "guidance": (
@@ -1812,7 +1824,13 @@ async def bash(
     try:
         base = _session_base(data_path)
     except ValueError as e:
-        return json.dumps({"error": str(e), "command": command, "status": "error"})
+        return json.dumps(
+            {
+                "error": str(e),
+                "command": _mask_output(command, _get_sandbox_env(base)),
+                "status": "error",
+            }
+        )
     if _is_contained(base):
         return _containment_error(command, base)
     try:
@@ -1829,14 +1847,26 @@ async def bash(
         try:
             work_dir = _validate_dir_path(work_dir, base=base)
         except ValueError as e:
-            return json.dumps({"error": str(e), "command": command, "status": "error"})
+            return json.dumps(
+                {
+                    "error": str(e),
+                    "command": _mask_output(command, _get_sandbox_env(base)),
+                    "status": "error",
+                }
+            )
         if not os.path.isdir(work_dir):
             return json.dumps(
-                {"error": f"Working directory does not exist: {work_dir}", "command": command}
+                {
+                    "error": f"Working directory does not exist: {work_dir}",
+                    "command": _mask_output(command, _get_sandbox_env(base)),
+                }
             )
 
         # Cap timeout at 5 minutes
         timeout = min(timeout, 300)
+        # Same env the command runs with — its secret-named values must not
+        # reach the transcript in either output or the echoed command.
+        env = _get_sandbox_env(base)
 
         # Execute command with streaming output via ctx.log()
         result = await _exec_shell_streaming(command, work_dir, timeout, ctx=ctx, base=base)
@@ -1851,7 +1881,7 @@ async def bash(
                     "error": f"Command timed out after {timeout} seconds",
                     "stdout": stdout if stdout else None,
                     "stderr": stderr if stderr else None,
-                    "command": command,
+                    "command": _mask_output(command, env),
                     "cwd": work_dir,
                     "status": "timeout",
                 }
@@ -1883,13 +1913,19 @@ async def bash(
                 "stderr": stderr if stderr else None,
                 "returncode": returncode,
                 "cwd": work_dir,
-                "command": command,
+                "command": _mask_output(command, env),
                 "status": "success" if returncode == 0 else "failed",
             }
         )
 
     except Exception as e:
-        return json.dumps({"error": str(e), "command": command, "status": "error"})
+        return json.dumps(
+            {
+                "error": str(e),
+                "command": _mask_output(command, _get_sandbox_env(base)),
+                "status": "error",
+            }
+        )
 
 
 # =============================================================================
@@ -2530,7 +2566,7 @@ def serve(
 
             registry[name] = {
                 "pid": proc.pid,
-                "command": command,
+                "command": _mask_output(command, _get_sandbox_env(base)),
                 "cwd": work_dir,
                 "started_at": datetime.now().isoformat(),
                 "stdout_log": stdout_log,
@@ -2542,7 +2578,7 @@ def serve(
                 {
                     "name": name,
                     "pid": proc.pid,
-                    "command": command,
+                    "command": _mask_output(command, _get_sandbox_env(base)),
                     "cwd": work_dir,
                     "stdout_log": stdout_log,
                     "stderr_log": stderr_log,
@@ -2877,8 +2913,8 @@ def _run_command(
         result = _exec_shell(command, work_dir, timeout, base=base)
 
         return {
-            "stdout": result.stdout.strip(),
-            "stderr": result.stderr.strip(),
+            "stdout": _mask_output(result.stdout.strip(), _get_sandbox_env(base)),
+            "stderr": _mask_output(result.stderr.strip(), _get_sandbox_env(base)),
             "returncode": result.returncode,
             "status": "success" if result.returncode == 0 else "failed",
         }
