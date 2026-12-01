@@ -118,7 +118,14 @@ def describe_tool_call(
         "args_digest": args_digest(arguments),
     }
     if not redact:
-        record["args"] = arguments or {}
+        # The deployment opted into keeping values, but the guarantee that
+        # nothing credential-shaped reaches disk still holds: redact the
+        # values, keep the shape.  A paste that happened to be an argument is
+        # the leak this exists to stop.
+        record["args"] = {
+            str(k): _redact_secrets(str(v)) if isinstance(v, str) else v
+            for k, v in (arguments or {}).items()
+        }
     return record
 
 

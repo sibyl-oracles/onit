@@ -2347,7 +2347,10 @@ class OnIt(BaseModel):
             if not lines:
                 return
             record = json.loads(lines[-1])
-            record["response"] = answer
+            # A fact-check correction is model output; it can restate a
+            # credential that appeared earlier in the conversation.  Redact at
+            # the write site, like every other path into the session file.
+            record["response"] = _redact_secrets(answer)
             record["fact_checked"] = True
             lines[-1] = json.dumps(record)
             with open(session_path, "w", encoding="utf-8") as f:
@@ -2863,8 +2866,10 @@ class OnIt(BaseModel):
                 f.write(
                     json.dumps(
                         {
-                            "task": task,
-                            "response": partial,
+                            "task": _redact_secrets(task),
+                            # Redacted like every write site: the partial is
+                            # raw model output and can carry an echoed key.
+                            "response": _redact_secrets(partial),
                             # Wall-clock: an interrupt can happen when no
                             # event loop time is reachable (and the two are
                             # never mixed in one file — chat() saves

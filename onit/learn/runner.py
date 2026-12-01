@@ -50,6 +50,8 @@ import logging
 import os
 import time
 
+from ..lib.secrets import redact_deep as _redact_secrets
+
 logger = logging.getLogger(__name__)
 
 
@@ -263,12 +265,17 @@ def _config_for_arm(base_config: dict, arm: str, store: str) -> dict:
 
 
 def _record_arm_result(path: str, results: list) -> None:
-    """Write an arm's results atomically."""
+    """Write an arm's results atomically.
+
+    Results carry each item's answer, which is model output and can restate a
+    credential the run saw.  Redacted before the write, like every on-disk
+    record.
+    """
     directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(results, f, indent=2, default=str)
+        json.dump(_redact_secrets(results), f, indent=2, default=str)
     os.replace(tmp, path)
 
 
