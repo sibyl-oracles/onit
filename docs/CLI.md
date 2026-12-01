@@ -62,10 +62,10 @@ ends in `-session`, so they read as one family rather than three flags
 scattered through `--help`:
 
 ```bash
-onit --new-session                             # fresh session, OnIt names it
-onit --new-session "chapter 3"                 # fresh session called "chapter 3"
-onit --resume-session "chapter 3"              # continue that one
-onit --resume-session 3                        # ... by row number from the listing
+onit --session                                  # fresh session, OnIt names it
+onit --session "chapter 3" --new-session        # fresh session called "chapter 3"
+onit --session "chapter 3"                     # continue that one
+onit --session 3                               # ... by row number from the listing
 onit --resume-session last                     # ... or the most recent
 onit --session "chapter 3"                     # one flag for both: resume if it
                                                # exists, start it if it does not
@@ -102,6 +102,7 @@ onit sessions --delete my thesis chapter 3     # one name, quotes optional
 onit sessions --delete 3 --yes                  # ... without the prompt
 onit sessions --delete-empty                    # delete sessions never used
 onit sessions --rename 3 "my-chat"              # rename row 3 (same as `onit rename`)
+onit sessions --combine 3 4 --into 3            # merge into 3; 4 is deleted
 onit sessions --rebuild-index                   # rebuild the index from JSONL files
 onit sessions --delete-all                      # delete all session history
 ```
