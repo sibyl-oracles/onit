@@ -920,16 +920,28 @@ def _prompt_endpoint_key(host: str, previous_host: str | None, name: str | None 
     """
     move_endpoint_key(previous_host or "", host)
     existing = get_endpoint_key(host, name)
+    env_note = ""
     if existing:
         hint = "••••" + existing[-4:]
     else:
         source = endpoint_key_source(host)
         hint = f"unset, falling back to {source}" if source else "not set"
+        # An exported env var can be the fallback answering requests while
+        # nothing is stored — deleting an unstored key would silently do
+        # nothing, so say where the key actually lives.
+        legacy_env = _SECRET_ENV_MAP.get(OLLAMA_SECRET_KEY, "")
+        if source and os.environ.get(legacy_env):
+            env_note = (
+                f"  Note: ${legacy_env} is exported in this shell and takes"
+                " precedence over the stored key."
+            )
     if name:
         hint += f"  (account '{name}')"
     value = getpass.getpass(f"    API key [{hint}]: ").strip()
     if value == "-":
         delete_endpoint_key(host, name)
+        if env_note:
+            print(env_note)
     elif value:
         store_endpoint_key(host, value, name)
 
@@ -1035,8 +1047,14 @@ def _prompt_entry(entry: dict | None, is_first: bool) -> dict | None:
     entry["host"] = host
     _prompt_endpoint_key(host, previous_host, entry.get("name"))
 
-    model = input(f"    Model name [{entry.get('model') or 'auto-detect'}]: ").strip()
-    if model == "-":
+    current = entry.get("model")
+    model_prompt = (
+        f"    Model name [blank = let the endpoint decide, '-' clears a set model"
+        + (f", currently {current}" if current else "")
+        + "]: "
+    )
+    model = input(model_prompt).strip()
+    if model in ("-", "auto-detect"):
         entry.pop("model", None)
     elif model:
         entry["model"] = model
@@ -1319,21 +1337,37 @@ def _prompt_secrets(secrets: list, skip: set = ()) -> None:
     of its readers see the same value.
     """
     for key, label, env_var in secrets:
+        # Where the effective value comes from decides the hint and what
+        # '-' can actually do. get_secret() prefers the env var, so a stored
+        # keychain entry can sit underneath an exported one; deleting the
+        # keychain copy then looks like a no-op because the env var keeps
+        # answering. Naming the source is what makes '-' honest.
+        env_value = os.environ.get(env_var) if env_var else None
         existing = get_secret(key)
+        from_env = bool(env_value) and existing == env_value
         if key in skip:
             status = f"••••{existing[-4:]} (shared with model access)" if existing else "not set"
             print(f"  {label:.<52s} {status}")
             continue
         if existing:
-            hint = "••••" + existing[-4:] + " — Enter keep, '-' delete"
-        elif env_var and os.environ.get(env_var):
-            hint = "set via env var"
+            if from_env:
+                hint = f"••••{existing[-4:]} (from ${env_var}) — Enter keep, '-' deletes the stored copy"
+            else:
+                hint = f"••••{existing[-4:]} — Enter keep, '-' delete"
+        elif env_value:
+            hint = f"set via ${env_var} (nothing stored)"
         else:
             hint = "not set"
 
         value = getpass.getpass(f"  {label} [{hint}]: ").strip()
         if value == "-":
             delete_secret(key)
+            if from_env:
+                print(
+                    f"  Stored copy deleted — but ${env_var} is still exported in this"
+                    " shell, so the key stays active until you unset it"
+                    " (remove it from your shell profile, then open a new terminal)."
+                )
         elif value:
             store_secret(key, value)
 
