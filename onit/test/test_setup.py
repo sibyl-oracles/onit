@@ -274,7 +274,7 @@ class TestLegacyKeyFallback:
     @pytest.fixture(autouse=True)
     def _no_keychain(self, monkeypatch):
         self.store = _fake_keystore(monkeypatch)
-        for var in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OLLAMA_API_KEY", "VLLM_API_KEY"):
+        for var in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OLLAMA_API_KEY", "VLLM_API_KEY", "HF_TOKEN"):
             monkeypatch.delenv(var, raising=False)
 
     @pytest.mark.parametrize(
@@ -284,6 +284,8 @@ class TestLegacyKeyFallback:
             ("https://api.openai.com/v1", "openai_api_key"),
             ("https://ollama.com", "ollama_api_key"),
             ("https://ollama.ai", "ollama_api_key"),
+            ("https://router.huggingface.co/v1", "huggingface_token"),
+            ("https://huggingface.co/api/v1", "huggingface_token"),
             ("http://localhost:8000/v1", "vllm_api_key"),
             ("http://localhost:11434/v1", "vllm_api_key"),
         ],
@@ -297,6 +299,7 @@ class TestLegacyKeyFallback:
             ("https://openrouter.ai/api/v1", True),
             ("https://api.openai.com/v1", True),
             ("https://ollama.com", True),
+            ("https://router.huggingface.co/v1", True),
             ("http://localhost:8000/v1", False),
         ],
     )
