@@ -351,7 +351,13 @@ LEGACY_ENDPOINT_KEYS = (
     (("openrouter.ai",), "host_key", "OPENROUTER_API_KEY", "OpenRouter", True),
     (("api.openai.com",), "openai_api_key", "OPENAI_API_KEY", "OpenAI", True),
     (("ollama.com", "ollama.ai"), "ollama_api_key", "OLLAMA_API_KEY", "Ollama cloud", True),
-    (("huggingface.co", "router.huggingface.co"), "huggingface_token", "HF_TOKEN", "HuggingFace", True),
+    (
+        ("huggingface.co", "router.huggingface.co"),
+        "huggingface_token",
+        "HF_TOKEN",
+        "HuggingFace",
+        True,
+    ),
     ((), "vllm_api_key", "VLLM_API_KEY", "vLLM", False),
 )
 

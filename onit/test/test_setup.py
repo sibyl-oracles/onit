@@ -274,7 +274,13 @@ class TestLegacyKeyFallback:
     @pytest.fixture(autouse=True)
     def _no_keychain(self, monkeypatch):
         self.store = _fake_keystore(monkeypatch)
-        for var in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OLLAMA_API_KEY", "VLLM_API_KEY", "HF_TOKEN"):
+        for var in (
+            "OPENROUTER_API_KEY",
+            "OPENAI_API_KEY",
+            "OLLAMA_API_KEY",
+            "VLLM_API_KEY",
+            "HF_TOKEN",
+        ):
             monkeypatch.delenv(var, raising=False)
 
     @pytest.mark.parametrize(
