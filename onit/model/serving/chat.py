@@ -226,6 +226,33 @@ def _cached_tokens_of(usage) -> int | None:
     return int(cached) if cached is not None else None
 
 
+def _httpx_module():
+    """Return the httpx variant the installed OpenAI SDK actually validates.
+
+    OpenAI >= 3.x vendors ``httpx2`` and its client accepts only that fork's
+    ``Timeout`` — passing ``httpx.Timeout`` raises "Invalid timeout: ...
+    got <class 'httpx.Timeout'>".  Older SDKs import plain ``httpx``.
+    Detecting on the SDK's own import beats version sniffing.
+    """
+    try:
+        openai_module = importlib.import_module("openai")
+    except ImportError:
+        openai_module = None
+    for attr in ("httpx2", "httpx"):
+        module = getattr(openai_module, attr, None) if openai_module else None
+        if module is None:
+            try:
+                module = importlib.import_module(attr)
+            except ImportError:
+                continue
+        if module is not None and hasattr(module, "Timeout"):
+            return module
+    return httpx
+
+
+_HTTPX_FOR_TIMEOUT = _httpx_module()
+
+
 def _build_client_timeout(timeout, stream: bool, prompt_tokens: int = 0):
     """Return the timeout configuration for the API client.
 
@@ -244,13 +271,18 @@ def _build_client_timeout(timeout, stream: bool, prompt_tokens: int = 0):
     as a "stall" that was really a slow prefill.  The first read gets
     max(STREAM_STALL_TIMEOUT, ~1s per 300 prompt tokens, 600s); once tokens
     are flowing, per-chunk gaps stay at the flat stall budget.
+
+    The ``Timeout`` object is built from the httpx variant the installed
+    OpenAI SDK imports (``httpx2`` on OpenAI >= 3.x, ``httpx`` otherwise);
+    the SDK's client rejects the other fork's class outright.
     """
     if timeout is not None and timeout >= 0:
         return timeout
+    mod = _HTTPX_FOR_TIMEOUT
     if not stream:
-        return httpx.Timeout(connect=CONNECT_TIMEOUT, read=None, write=30.0, pool=30.0)
+        return mod.Timeout(connect=CONNECT_TIMEOUT, read=None, write=30.0, pool=30.0)
     first_read = max(STREAM_STALL_TIMEOUT, min(600.0, prompt_tokens / 300.0))
-    return httpx.Timeout(connect=CONNECT_TIMEOUT, read=first_read, write=30.0, pool=30.0)
+    return mod.Timeout(connect=CONNECT_TIMEOUT, read=first_read, write=30.0, pool=30.0)
 
 
 def _api_tool_payload(tool_items: list) -> list:

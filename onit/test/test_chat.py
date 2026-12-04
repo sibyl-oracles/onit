@@ -3043,26 +3043,31 @@ class TestHangPrevention:
         assert _build_client_timeout(0, stream=False) == 0
 
     def test_no_timeout_still_bounds_connect_and_stream_stall(self):
-        import httpx
         from onit.model.serving.chat import (
             _build_client_timeout,
             CONNECT_TIMEOUT,
             STREAM_STALL_TIMEOUT,
+            _HTTPX_FOR_TIMEOUT,
         )
 
         for t in (None, -1):
             cfg = _build_client_timeout(t, stream=True)
-            assert isinstance(cfg, httpx.Timeout)
+            # The object must be a Timeout of the variant the installed SDK
+            # validates (httpx2 on OpenAI >= 3.x), not necessarily plain httpx.
+            assert isinstance(cfg, _HTTPX_FOR_TIMEOUT.Timeout)
             assert cfg.connect == CONNECT_TIMEOUT
             assert cfg.read == STREAM_STALL_TIMEOUT
 
     def test_no_timeout_non_streaming_has_unbounded_read(self):
         """Non-streaming long generations must not be cut off by the stall timeout."""
-        import httpx
-        from onit.model.serving.chat import _build_client_timeout, CONNECT_TIMEOUT
+        from onit.model.serving.chat import (
+            _build_client_timeout,
+            CONNECT_TIMEOUT,
+            _HTTPX_FOR_TIMEOUT,
+        )
 
         cfg = _build_client_timeout(-1, stream=False)
-        assert isinstance(cfg, httpx.Timeout)
+        assert isinstance(cfg, _HTTPX_FOR_TIMEOUT.Timeout)
         assert cfg.connect == CONNECT_TIMEOUT
         assert cfg.read is None
 
