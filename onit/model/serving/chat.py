@@ -253,7 +253,7 @@ def _httpx_module():
 _HTTPX_FOR_TIMEOUT = _httpx_module()
 
 
-def _build_client_timeout(timeout, stream: bool, prompt_tokens: int = 0):
+def _build_client_timeout(timeout, stream: bool, prompt_tokens: int = 0, httpx_module=None):
     """Return the timeout configuration for the API client.
 
     A positive ``timeout`` is used as-is (total request timeout).  ``None`` or
@@ -275,10 +275,21 @@ def _build_client_timeout(timeout, stream: bool, prompt_tokens: int = 0):
     The ``Timeout`` object is built from the httpx variant the installed
     OpenAI SDK imports (``httpx2`` on OpenAI >= 3.x, ``httpx`` otherwise);
     the SDK's client rejects the other fork's class outright.
+
+    An ``httpx_module`` may be passed to build the ``Timeout`` from a
+    *specific* httpx variant instead.  This matters for the Ollama client:
+    the ``ollama`` package is its own httpx consumer (it may sit on plain
+    ``httpx`` while the OpenAI SDK sits on ``httpx2``), and an httpx that
+    does not recognise a ``Timeout`` object stores the whole object into
+    each of its fields — the connection pool then computes
+    ``deadline = now + timeout`` on a ``Timeout`` and dies with
+    ``unsupported operand type(s) for +: 'float' and 'Timeout'`` before a
+    byte moves.  Cross-fork ``Timeout`` is rejected on one side and silently
+    mangled on the other; either way the request never happens.
     """
     if timeout is not None and timeout >= 0:
         return timeout
-    mod = _HTTPX_FOR_TIMEOUT
+    mod = httpx_module if httpx_module is not None else _HTTPX_FOR_TIMEOUT
     if not stream:
         return mod.Timeout(connect=CONNECT_TIMEOUT, read=None, write=30.0, pool=30.0)
     first_read = max(STREAM_STALL_TIMEOUT, min(600.0, prompt_tokens / 300.0))
@@ -1049,6 +1060,33 @@ def _normalize_ollama_base_url(host: str) -> str:
     return base
 
 
+def _ollama_httpx_module():
+    """The httpx variant the installed ``ollama`` package builds on.
+
+    ``ollama`` is an independent httpx consumer: it may sit on plain
+    ``httpx`` while the OpenAI SDK sits on ``httpx2``, and a ``Timeout``
+    from the other fork is silently mangled into every timeout field —
+    the pool then dies on ``now + timeout`` before a byte moves.  Resolve
+    the module ollama's own client module imported, so the timeout handed
+    to ``OllamaAsyncClient`` is a type that httpx actually recognises.
+    """
+    try:
+        import ollama._client as _ollama_client_module
+
+        for name in ("httpx2", "httpx"):
+            module = getattr(_ollama_client_module, name, None)
+            if module is not None and hasattr(module, "Timeout"):
+                return module
+    except Exception:  # pragma: no cover — ollama layout changed
+        logger.debug("cannot locate ollama's httpx", exc_info=True)
+    import httpx
+
+    return httpx
+
+
+_OLLAMA_HTTPX = _ollama_httpx_module()
+
+
 def _create_ollama_client(
     host: str, api_key: str, timeout, stream: bool = True, prompt_tokens: int = 0
 ):
@@ -1058,7 +1096,12 @@ def _create_ollama_client(
     return OllamaAsyncClient(
         host=_normalize_ollama_base_url(host),
         headers={"Authorization": f"Bearer {api_key}"},
-        timeout=_build_client_timeout(timeout, stream, prompt_tokens=prompt_tokens),
+        timeout=_build_client_timeout(
+            timeout,
+            stream,
+            prompt_tokens=prompt_tokens,
+            httpx_module=_OLLAMA_HTTPX,
+        ),
     )
 
 
