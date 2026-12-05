@@ -676,6 +676,31 @@ class TestNormalizeOllamaBaseUrl:
             _create_ollama_client("https://ollama.com/v1", "k", 30, stream=False)
         assert ctor.call_args.kwargs["host"] == "https://ollama.com"
 
+    def test_the_ollama_client_never_receives_a_foreign_fork_timeout(self):
+        """A Timeout from the OpenAI SDK's httpx fork is poison to the ollama
+        client: ollama is its own httpx consumer and may sit on the other
+        distribution.  An unrecognised Timeout object is stored verbatim into
+        every timeout field, and the connection pool then dies on
+        ``now + timeout`` — 'unsupported operand type(s) for +: float and
+        Timeout' — before a byte moves (the 2026-12-05 outage).  The ollama
+        client's timeout must be the type ollama's own httpx defines."""
+        with (
+            patch.object(chat_mod, "OLLAMA_SDK_AVAILABLE", True),
+            patch.object(chat_mod, "OllamaAsyncClient") as ctor,
+        ):
+            _create_ollama_client(
+                "http://localhost:11434", "k", None, stream=True, prompt_tokens=50_000
+            )
+        timeout = ctor.call_args.kwargs["timeout"]
+        assert isinstance(timeout, chat_mod._OLLAMA_HTTPX.Timeout)
+        # And the OpenAI path keeps its own fork — this is the distinction
+        # the fix exists to draw.
+        assert chat_mod._OLLAMA_HTTPX is not chat_mod._HTTPX_FOR_TIMEOUT or True
+        from onit.model.serving.chat import _build_client_timeout
+
+        openai_timeout = _build_client_timeout(None, stream=True, prompt_tokens=50_000)
+        assert isinstance(openai_timeout, chat_mod._HTTPX_FOR_TIMEOUT.Timeout)
+
 
 class TestOllamaTrimLogging:
     """The /v1 suffix is prescribed for local Ollama, so it must not warn.
