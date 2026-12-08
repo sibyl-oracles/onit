@@ -1071,7 +1071,7 @@ def _prompt_entry(entry: dict | None, is_first: bool) -> dict | None:
     elif model:
         entry["model"] = model
 
-    name = input(f"    Label for logs [optional]: ").strip()
+    name = input("    Name [optional]: ").strip()
     if name == "-":
         entry.pop("name", None)
     elif name:
