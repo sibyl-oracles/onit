@@ -871,6 +871,18 @@ class TestOllamaSharedKey:
         assert setup_mod.get_endpoint_key("http://localhost:11434") == "sk-x"
         assert setup_mod.get_secret("ollama_api_key") is None
 
+    def test_local_ollama_hint_does_not_name_the_vllm_fallback(self, monkeypatch):
+        """A keyless local endpoint must not read like a key is required:
+        the legacy catch-all would name vllm_api_key, which is misleading."""
+        monkeypatch.delenv("VLLM_API_KEY", raising=False)
+        prompts: list[str] = []
+        monkeypatch.setattr(
+            setup_mod.getpass, "getpass", lambda prompt="": prompts.append(prompt) or ""
+        )
+        setup_mod._prompt_endpoint_key("http://localhost:11434", None)
+        assert "not needed for local Ollama" in prompts[0]
+        assert "vllm_api_key" not in prompts[0]
+
     def test_the_model_reader_finds_the_shared_key(self):
         """chat.py resolves an Ollama endpoint's key through the legacy map;
         the shared name is what that map selects."""
