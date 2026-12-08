@@ -932,7 +932,12 @@ def _prompt_endpoint_key(host: str, previous_host: str | None, name: str | None 
         hint = "••••" + existing[-4:]
     else:
         source = endpoint_key_source(host)
-        hint = f"unset, falling back to {source}" if source else "not set"
+        if is_ollama_host(host) and not is_ollama_cloud_host(host):
+            # Local Ollama takes no key: the legacy catch-all would name
+            # vllm_api_key, which reads like a key is required when none is.
+            hint = "not needed for local Ollama"
+        else:
+            hint = f"unset, falling back to {source}" if source else "not set"
         # An exported env var can be the fallback answering requests while
         # nothing is stored — deleting an unstored key would silently do
         # nothing, so say where the key actually lives.
