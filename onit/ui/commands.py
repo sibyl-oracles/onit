@@ -74,8 +74,7 @@ COMMANDS = (
     Command(
         "rename",
         "<name>",
-        "Name this session, so 'onit --resume-session <name>' finds it; "
-        "bare, show what it is called.",
+        "Name this session, so 'onit --session <name>' finds it; bare, show what it is called.",
     ),
     Command(
         "model",
@@ -941,7 +940,7 @@ def cmd_rename(agent, arg: str) -> str:
             "This session has no name yet.\n"
             "Give it one with \\rename <name>, and it will show up in "
             "'onit sessions' and continue with "
-            "'onit --resume-session <name>'."
+            "'onit --session <name>'."
         )
 
     new_name = normalize_tag(arg)
@@ -949,7 +948,7 @@ def cmd_rename(agent, arg: str) -> str:
         return "A session name cannot be empty."
 
     # Refuse a name another session already answers to, rather than letting
-    # 'onit --resume-session <name>' become a coin toss.
+    # 'onit --session <name>' become a coin toss.
     holder = find_session_by_tag(new_name, sessions_dir)
     if holder and holder != sid:
         meta = _load_index(sessions_dir).get(holder, {})
@@ -965,8 +964,7 @@ def cmd_rename(agent, arg: str) -> str:
         if ui is not None and hasattr(ui, "session_name"):
             ui.session_name = stored
         return (
-            f"Renamed this session to '{stored}'.\n"
-            f"Come back to it with: onit --resume-session '{stored}'"
+            f"Renamed this session to '{stored}'.\nCome back to it with: onit --session '{stored}'"
         )
     return f"Could not rename: {result}"
 

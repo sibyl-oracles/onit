@@ -302,7 +302,7 @@ def name_for_new_session(tag: str | None, sessions_dir: str = DEFAULT_SESSIONS_D
     A caller that says "call it X" needs to print the name the session will
     actually have, and that is not always *tag*: a name already held by another
     session gets a suffix.  Both the message and the creation go through this,
-    so the printed name is the one `--resume-session` resolves.
+    so the printed name is the one `--session` (or `--resume-session`) resolves.
     """
     name = normalize_tag(tag) if tag else ""
     if not name:
@@ -319,7 +319,7 @@ def register_session(
     """Register a new session in the index, returning the name it got.
 
     A name given here is the name the session has: the caller prints it back
-    and expects `--resume-session <that>` to find this session, so a name the
+    and expects `--session <that>` to find this session, so a name the
     index had to change is returned rather than left for the caller to guess.
     """
     index = _load_index(sessions_dir)
@@ -482,7 +482,7 @@ def match_session_name(
 
     1. an exact match, case-sensitive -- the name exactly as it is stored;
     2. an exact match ignoring case;
-    3. a unique prefix, so ``--resume-session chapter`` still finds
+    3. a unique prefix, so ``--session chapter`` still finds
        ``chapter 3``.
 
     A prefix that matches more than one session resolves to nothing and hands
@@ -892,7 +892,7 @@ def format_sessions_table(sessions: list, total: int | None = None) -> str:
     """Format session list as a human-readable table for CLI output.
 
     The ``#`` column is not decoration: ``onit sessions --rename 3 <name>``
-    and ``onit --resume-session 3`` take it, so a session can be acted on
+    and ``onit --session 3`` take it, so a session can be acted on
     without copying a
     UUID out of the terminal.  *total* is the number of sessions that exist,
     when the list shown is a limited view of them.
@@ -930,7 +930,7 @@ def format_sessions_table(sessions: list, total: int | None = None) -> str:
     lines.append("")
     if total is not None and total > len(sessions):
         lines.append(f"Showing {len(sessions)} of {total} sessions.")
-    lines.append("Continue: onit --resume-session <#>   Rename: onit sessions --rename <#> <name>")
+    lines.append("Continue: onit --session <#>   Rename: onit sessions --rename <#> <name>")
     lines.append("Delete: onit sessions --delete <#> [<#> ...] or <a>-<b>")
     lines.append("Start a named session: onit --new-session <name>")
     return "\n".join(lines)

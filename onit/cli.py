@@ -5,7 +5,6 @@ Usage:
     onit                                          # interactive terminal chat (continues the last session)
     onit --new-session                            # fresh session, OnIt names it
     onit --new-session "thesis ch3"                # ... named, so it is easy to find again
-    onit --resume-session "thesis ch3"             # continue a named session
     onit --session "thesis ch3"                    # resume it if it exists, else create it
     onit setup                                    # interactive setup wizard
     onit setup --show                             # show current configuration
@@ -15,7 +14,7 @@ Usage:
     onit sessions --delete 2                      # delete one (--delete 2 5 7)
     onit sessions --delete 20-32                  # ...or a range of rows
     onit doctor [--deep]                          # run the live self-check battery
-    onit resume                       # continue a previous session (same as --resume-session)
+    onit resume                       # continue a previous session (same as --session)
     onit serve web [--port 9000]                  # launch the web UI
     onit serve loop "task" [--period 60]          # repeat a task on a timer
     onit --config my.yaml                         # custom config file
@@ -1339,7 +1338,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # resume
     resume_parser = subparsers.add_parser(
-        "resume", help="Continue a previous session (same as --resume-session)."
+        "resume", help="Continue a previous session (same as --session NAME)."
     )
     resume_parser.add_argument(
         "session",
@@ -1423,7 +1422,8 @@ def _build_parser() -> argparse.ArgumentParser:
     # holds is resumed, a name it does not is created.  It shares --new-session's
     # three-valued dest, so every rule -- resume on a match, naming from the
     # first message on a bare flag, the subcommand recovery below, and the
-    # refusal to combine with --resume-session -- applies to it without a
+    # refusal to combine with --resume-session (an accepted alias) -- applies
+    # to it without a
     # second copy of the logic to keep in step.
     session_opts.add_argument(
         "--session",
@@ -1699,7 +1699,7 @@ def _sessions_dir(args: argparse.Namespace) -> str:
     """The directory sessions actually live in.
 
     ``onit sessions`` and ``onit rename`` used to hardcode
-    ``~/.onit/sessions`` while ``--resume-session`` honoured ``session_path``
+    ``~/.onit/sessions`` while the resume flags honoured ``session_path``
     from the config.  On a config that moved the store, the listing therefore
     showed one set of sessions and the resume flag looked in another -- and
     ``--delete`` would have removed a session from a store the agent never
@@ -1923,10 +1923,10 @@ def _rename_session(
         print(f"Error: {result}", file=sys.stderr)
         return 1
     # Read the name back rather than echoing the argument: what is stored is
-    # what 'onit --resume-session' will look up.
+    # what 'onit --session <name>' (or --resume-session) will look up.
     stored = _load_index(sessions_dir).get(sid, {}).get("tag") or name
     print(f"Renamed {sid[:8]}... to '{stored}'.")
-    print(f"Continue it with: onit --resume-session '{stored}'")
+    print(f"Continue it with: onit --session '{stored}'")
     return 0
 
 
@@ -1943,7 +1943,7 @@ def _combine_sessions(
     CLI twin.  The turns of every donor are appended to the target's JSONL in
     the order the identifiers were typed, the donors' index entries and files
     are removed, and the target keeps its name and id -- so
-    ``onit --resume-session <target>`` continues the combined history.
+    ``onit --session <target>`` continues the combined history.
     """
     from .sessions import (
         _load_index,
@@ -2089,9 +2089,7 @@ def _combine_sessions(
     print(
         f"Combined {len(donors)} session(s) into '{index[target_sid].get('tag', target_sid[:8])}'."
     )
-    print(
-        f"Continue it with: onit --resume-session '{index[target_sid].get('tag', target_sid[:8])}'"
-    )
+    print(f"Continue it with: onit --session '{index[target_sid].get('tag', target_sid[:8])}'")
     return 0
 
 
@@ -2749,7 +2747,7 @@ def main():
     if new_session and args.resume:
         print(
             "Error: --new-session creates a session, so it cannot be "
-            "combined with --resume-session.",
+            "combined with --resume-session (an accepted alias of --session).",
             file=sys.stderr,
         )
         print(
@@ -2851,7 +2849,7 @@ def main():
             print(f"Naming this session '{stored}'.")
             if stored != new_session:
                 print(f"('{new_session}' is already in use, so this one is '{stored}'.)")
-            print(f"Return to it with: onit --resume-session '{stored}'")
+            print(f"Return to it with: onit --session '{stored}'")
 
     # Must be set before MCP servers are spawned so child processes inherit it.
     if args.unrestricted:
