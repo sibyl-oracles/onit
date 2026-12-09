@@ -1149,7 +1149,7 @@ class TestRenameCommand:
 
     def test_the_reply_says_how_to_come_back(self, named):
         a, _ = named
-        assert "onit --resume-session" in commands.cmd_rename(a, "Auth Work")
+        assert "onit --session" in commands.cmd_rename(a, "Auth Work")
 
     def test_the_footer_learns_the_new_name(self, named):
         """The stats line under the next answer names the session, so a rename

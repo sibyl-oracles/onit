@@ -851,7 +851,7 @@ class TestSessionSelection:
         assert config["session_name"] == "thesis chapter 3"
         out = capsys.readouterr().out
         assert "thesis chapter 3" in out
-        assert "--resume-session" in out
+        assert "--session" in out
 
     def test_a_bare_new_session_asks_onit_to_name_it(self, sessions, capsys):
         """No name is a request for OnIt to pick one from the first message,
@@ -919,7 +919,7 @@ class TestSessionSelection:
 
         text = _build_parser().format_help()
         assert "--new-session" in text
-        assert "--resume-session" in text
+        assert "--resume-session" in text  # still parses, as an alias
         assert "--name-session" not in text
         assert "--restart-session" not in text
         assert "TAG_OR_ID" not in text
@@ -1225,7 +1225,7 @@ class TestSessionVerbs:
         cli.main()
         out = capsys.readouterr().out
         assert "Report Work" in out
-        assert "--resume-session" in out
+        assert "--session" in out
         assert sessions.find_session_by_tag("Report Work", store)
 
     def test_sessions_rename_refuses_an_empty_name(self, store, monkeypatch, capsys):
@@ -1323,7 +1323,7 @@ class TestSessionVerbs:
         out = capsys.readouterr().out
         assert "onit sessions --rename" in out
         assert "onit sessions --delete" in out
-        assert "onit --resume-session" in out
+        assert "onit --session <#>" in out
         assert "onit --new-session <name>" in out
 
 
