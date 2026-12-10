@@ -24,7 +24,6 @@ Starts an interactive terminal chat with tool access. MCP servers start automati
 | `--think` / `--no-think` | Thinking/reasoning mode (CoT). On by default; `--no-think` turns it off for one run. Overrides `serving.think` | `true` |
 | `--show-logs` | Show tool execution logs | `false` |
 | `--new-session [NAME]` | Start a fresh session instead of continuing the last one. With a name, the session is called that; without one, OnIt names it from the first message | continue last session |
-| `--resume-session NAME_OR_ID` | Continue a particular session: its name, a UUID, a `#` from the listing, or `last` (alias: `--resume`) | last session |
 | `--session [NAME]` | One flag for both directions: continue the named session if it exists, start it fresh if it does not. Bare `--session` behaves like `--new-session` | continue last session |
 | `--data-path PATH` | Working directory for agent files. Also settable once and for all with `onit setup --data-path PATH`, which persists `data_path` in the config YAML | `~/sandbox` |
 | `--auto` | Answer every command approval prompt with yes, so the run never stops to ask. On for your own runs; pass it to get the same on a `serve web` deployment. Only questions the policy chose to ask are answered — see [Command Approvals](ISOLATION.md#command-approvals) | on, except for deployments |
@@ -66,7 +65,7 @@ onit --session                                  # fresh session, OnIt names it
 onit --session "chapter 3" --new-session        # fresh session called "chapter 3"
 onit --session "chapter 3"                     # continue that one
 onit --session 3                               # ... by row number from the listing
-onit --resume-session last                     # ... or the most recent
+onit --session last                             # ... or the most recent
 onit --session "chapter 3"                     # one flag for both: resume if it
                                                # exists, start it if it does not
 ```
@@ -75,7 +74,7 @@ onit --session "chapter 3"                     # one flag for both: resume if it
 disagree with it. A name is taken as typed; leaving it off asks OnIt to pick
 one from the first message, which is the same auto-naming any session gets.
 If you name a session that already exists, `--new-session` does not fail or
-spawn a duplicate: it resumes that session, the same as `--resume-session`
+spawn a duplicate: it resumes that session, the same as `--session <name>`
 would.
 
 The older spellings — `--restart-session`, `--resume`, `--name`,
@@ -169,8 +168,8 @@ onit rename old-name "new name"                 # the same thing, as its own ver
 ```
 
 Names may contain spaces and are matched case-insensitively. Two sessions
-cannot share a name, because `--resume-session <name>` would otherwise be a
-coin toss. The name is what `--resume-session` looks up.
+cannot share a name, because `--session <name>` would otherwise be a
+coin toss. The name is what `--session` looks up.
 
 Inside a chat, `\rename <name>` does the same thing to the session you are in,
 and a bare `\rename` prints what it is currently called.
@@ -187,7 +186,7 @@ onit resume abc123       # continue by session UUID prefix
 onit resume              # continue the most recent session (same as bare `onit`)
 ```
 
-Equivalent to `onit --resume-session NAME_OR_ID`.
+Equivalent to `onit --session NAME_OR_ID`.
 
 **Which session a bare `onit` resumes:** the most recently updated one that has
 something in it — a name, a preview, or at least one turn. A session that was
