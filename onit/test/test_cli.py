@@ -776,7 +776,7 @@ class TestSessionSelection:
         self._run([])
         out = capsys.readouterr().out
         assert "thesis ch3" in out
-        # The id stays too: it is what --resume-session accepts.
+        # The id stays too: it is what --session (alias --resume-session) accepts.
         assert "new-sess" in out
 
     def test_an_unnamed_resumed_session_is_named_by_its_short_id(self, sessions, capsys):
@@ -991,7 +991,7 @@ class TestSessionSelection:
         assert plain["resume_session_id"] == with_flag["resume_session_id"]
 
     def test_the_listing_reads_the_configured_store(self, sessions, capsys):
-        """'onit sessions' hardcoded ~/.onit/sessions while --resume-session
+        """'onit sessions' hardcoded ~/.onit/sessions while --session
         honoured session_path. On a config that moved the store, the listing
         and the resume flag saw different sessions -- and --delete would have
         removed one from a store the agent never reads."""

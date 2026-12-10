@@ -579,7 +579,7 @@ developer: "Rowel Atienza"
 # show_logs: false
 
 # Start inside an existing session instead of a new one — the config-file
-# form of `onit --resume-session <name>`:
+# form of `onit --session <name>`:
 # resume_session_id: "thesis ch3"
 
 # Loop mode: re-run one task on a schedule, headless. `task` is the

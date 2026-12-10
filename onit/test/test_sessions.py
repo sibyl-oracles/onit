@@ -203,7 +203,7 @@ class TestExplicitNaming:
         assert list_sessions(sessions_dir=d)[0]["tag"] == "My Work"
 
     def test_registering_returns_the_name_the_session_got(self, tmp_path):
-        """The caller prints this name back and expects --resume-session to
+        """The caller prints this name back and expects --session to
         find the session, so a name the index had to change comes back
         changed rather than silently different from what was announced."""
         d = str(tmp_path)

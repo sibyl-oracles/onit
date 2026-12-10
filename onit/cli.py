@@ -1422,7 +1422,8 @@ def _build_parser() -> argparse.ArgumentParser:
     # holds is resumed, a name it does not is created.  It shares --new-session's
     # three-valued dest, so every rule -- resume on a match, naming from the
     # first message on a bare flag, the subcommand recovery below, and the
-    # refusal to combine with --resume-session (an accepted alias) -- applies
+    # refusal to combine with --session (or its accepted alias --resume-session)
+    # -- applies
     # to it without a
     # second copy of the logic to keep in step.
     session_opts.add_argument(
@@ -1923,7 +1924,7 @@ def _rename_session(
         print(f"Error: {result}", file=sys.stderr)
         return 1
     # Read the name back rather than echoing the argument: what is stored is
-    # what 'onit --session <name>' (or --resume-session) will look up.
+    # what 'onit --session <name>' will look up.
     stored = _load_index(sessions_dir).get(sid, {}).get("tag") or name
     print(f"Renamed {sid[:8]}... to '{stored}'.")
     print(f"Continue it with: onit --session '{stored}'")
@@ -2734,7 +2735,8 @@ def main():
     config_data = _parse_and_resolve_config(args)
 
     # Session selection.  The terminal chat continues where it left off, so an
-    # explicit --resume-session is optional: without one we continue the last
+    # explicit --session (alias --resume-session) is optional: without one we
+    # continue the last
     # session.  --new-session opts out and starts from scratch.  Server modes
     # (web/loop) manage their own sessions and never auto-resume.
     #
@@ -2797,7 +2799,7 @@ def main():
             # person a session was resumed without telling them which: a bare
             # `onit` continues the last one, and "the last one" is exactly what
             # they need to see confirmed before typing into it.  The id stays
-            # as well -- it is what `--resume-session` accepts.
+            # as well -- it is what `--session` (alias --resume-session) accepts.
             from .sessions import session_label
 
             label = session_label(sid, sessions_dir)

@@ -302,7 +302,7 @@ def name_for_new_session(tag: str | None, sessions_dir: str = DEFAULT_SESSIONS_D
     A caller that says "call it X" needs to print the name the session will
     actually have, and that is not always *tag*: a name already held by another
     session gets a suffix.  Both the message and the creation go through this,
-    so the printed name is the one `--session` (or `--resume-session`) resolves.
+    so the printed name is the one `--session` resolves.
     """
     name = normalize_tag(tag) if tag else ""
     if not name:
