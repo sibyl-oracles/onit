@@ -1,6 +1,34 @@
 # Release Notes
 
-## Unreleased (simplification)
+## v0.1.5
+
+The simplification release: 277 commits since v0.1.4. Multi-endpoint serving,
+secrets handling, session management and the setup wizard were rebuilt; dead
+servers, gateways and unused kwargs were removed.
+
+### New Features
+
+- **`--session` flag** — one flag now covers both starting a named session and
+  resuming one (`--new-session` merged into it; `--resume-session` and
+  `--resume` remain accepted aliases). Every "continue it" hint in the CLI,
+  docs and `sessions` table points at `--session`.
+- **`sessions --combine`** — merge multiple saved sessions into one
+  (`onit sessions A B --into C --yes`), with `--rename` support.
+- **Secrets hardening** — credentials are redacted at every persisted store
+  write site and at the bash tool output boundary; `~/.git-credentials` is
+  never used; the plaintext file fallback for API keys is opt-in via
+  `ONIT_ALLOW_FILE_SECRETS`, with the keychain as default.
+- **Per-endpoint keys** — setup supports multiple accounts per host/model, and
+  `HF_TOKEN`/keychain secrets authenticate HuggingFace endpoints.
+- **Interruptible turns** — bare Enter interrupts a running turn; interrupted
+  turns are saved so nothing is lost.
+
+### Improvements
+
+- Setup wizard prompts clarified (endpoint label → "Name [optional]"; local
+  Ollama endpoints no longer hint at a `vllm_api_key` fallback they don't use).
+- Client timeouts built from the installed httpx variant, fixing `'float' +
+  'Timeout'` crashes on OpenAI-compatible and Ollama endpoints.
 
 ### Breaking Changes
 

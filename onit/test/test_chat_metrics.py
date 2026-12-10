@@ -1438,12 +1438,12 @@ class TestTokenFooter:
             model="stealth/space-bunny-alpha",
             provider="ollama",
             data_path="/Users/rowel/sandbox",
-            version="0.1.5a",
+            version="0.1.5",
             elapsed=316.6,
         )
         assert line == (
             "model stealth/space-bunny-alpha · provider ollama · "
-            "dir /Users/rowel/sandbox · v0.1.5a · 4,698,819 tok "
+            "dir /Users/rowel/sandbox · v0.1.5 · 4,698,819 tok "
             "(4,665,239 in / 33,580 out) · 316.6s"
         )
 
@@ -1457,7 +1457,7 @@ class TestTokenFooter:
             model="qwen3-coder",
             provider="ollama",
             data_path="/Users/rowel/sandbox",
-            version="0.1.5a",
+            version="0.1.5",
             elapsed=2.0,
         )
         assert line.startswith("session thesis ch3 · model qwen3-coder")
