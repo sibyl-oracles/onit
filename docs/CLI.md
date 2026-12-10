@@ -219,7 +219,7 @@ succeeded instead of starting it again. It is deleted with the session.
 Prints the version and exits:
 
 ```bash
-onit --version        # onit 0.1.5a
+onit --version        # onit 0.1.5
 ```
 
 The number comes from `onit/__init__.py` (`__version__`), the same attribute

@@ -375,7 +375,7 @@ Every finished task prints one line of accounting underneath the answer — in
 the terminal and in the browser, with the same text:
 
 ```
-session thesis-ch3 · model stealth/space-bunny-alpha · provider ollama · dir /Users/rowel/sandbox · v0.1.5a · 4,698,819 tok (4,665,239 in / 33,580 out) · 316.6s
+session thesis-ch3 · model stealth/space-bunny-alpha · provider ollama · dir /Users/rowel/sandbox · v0.1.5 · 4,698,819 tok (4,665,239 in / 33,580 out) · 316.6s
 ```
 
 **The session comes first, because it answers a question about this run rather
@@ -389,7 +389,7 @@ it fills in as soon as the first message names the session.
 
 The line also shows before the first turn, on the panel a resumed session
 opens on, with the session, model and endpoint but no token counts — the
-numbers arrive with the answer. `v0.1.5a` is the build; it drops out of the
+numbers arrive with the answer. `v0.1.5` is the build; it drops out of the
 line when package metadata is unreadable.
 
 **The in/out split is the point of the line.** A total alone cannot tell a run
