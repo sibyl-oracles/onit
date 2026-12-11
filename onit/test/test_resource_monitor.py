@@ -16,6 +16,7 @@
 Tests for the TUI resource-monitor footer (onit/lib/resource_monitor.py).
 """
 
+import sys
 import time
 
 import pytest
@@ -108,3 +109,98 @@ def test_ui_renders_resource_line_in_stats_group():
         assert found, "resource segment never appeared in the stats footer"
     finally:
         ui._resource_monitor.stop()
+
+
+def test_ticker_paints_bottom_row_while_turn_runs():
+    """The ticker repaints the usage line on a pinned bottom row, turn-long.
+
+    Uses a pty so stdout is a real terminal: the ticker refuses to start
+    on a pipe, by design.  The DECSTBM region + bottom-row write must
+    reach the terminal without ever scrolling content above it.
+    """
+    import os, pty, select as _sel
+
+    master, slave = pty.openpty()
+    old_stdout = sys.stdout
+    sys.stdout = os.fdopen(os.dup(slave), "w", buffering=1)
+    try:
+        from onit.ui.text import ChatUI
+
+        ui = ChatUI()
+        ui._resource_monitor = ResourceMonitor(interval=0.2).start()
+        try:
+            assert ui._resource_ticker_supported(), "pty stdout should be ticker-capable"
+            ui._resource_ticker_start()
+            assert ui._resource_ticker_thread and ui._resource_ticker_thread.is_alive()
+
+            # Simulate turn output scrolling above the ticker.
+            print("line one\nline two\nline three", flush=True)
+            time.sleep(3.0)  # at least one repaint interval
+
+            # Stop the ticker, then read what the terminal received.
+            ui._resource_ticker_stop_now()
+            assert not (ui._resource_ticker_thread and ui._resource_ticker_thread.is_alive())
+
+            out = b""
+            while _sel.select([master], [], [], 0.1)[0]:
+                out += os.read(master, 65536)
+            text = out.decode("utf-8", errors="replace")
+            assert "sys " in text or "\x1b[%d;1H" in text, (
+                f"ticker never painted a bottom-row usage line; got: {text[:300]!r}"
+            )
+            assert "\x1b[r" in text, "ticker stop did not restore the scroll region"
+            # Content printed above must not have been displaced by the ticker.
+            assert "line three" in text
+        finally:
+            ui._resource_monitor.stop()
+    finally:
+        sys.stdout = old_stdout
+        try:
+            os.close(master)
+            os.close(slave)
+        except OSError:
+            pass
+
+
+def test_ticker_never_starts_without_a_tty():
+    """Pipes and captured output fall back to per-response footer updates."""
+    from onit.ui.text import ChatUI
+
+    ui = ChatUI()
+    try:
+        assert not ui._resource_ticker_supported()
+        ui._resource_ticker_start()
+        assert ui._resource_ticker_thread is None, "ticker started on a non-tty stdout"
+    finally:
+        ui._resource_ticker_stop_now()
+
+
+def test_ticker_stop_restores_full_scroll_region():
+    """After stop, the terminal scrolls its full height again."""
+    import os, pty, select as _sel
+
+    master, slave = pty.openpty()
+    old_stdout = sys.stdout
+    sys.stdout = os.fdopen(os.dup(slave), "w", buffering=1)
+    try:
+        from onit.ui.text import ChatUI
+
+        ui = ChatUI()
+        ui._resource_monitor = ResourceMonitor(interval=0.2).start()
+        ui._resource_ticker_start()
+        time.sleep(2.5)
+        ui._resource_ticker_stop_now()
+        out = b""
+        while _sel.select([master], [], [], 0.1)[0]:
+            out += os.read(master, 65536)
+        text = out.decode("utf-8", errors="replace")
+        assert "\x1b[r" in text, "scroll region never restored"
+        assert ui._resource_region_h == 0
+        ui._resource_monitor.stop()
+    finally:
+        sys.stdout = old_stdout
+        try:
+            os.close(master)
+            os.close(slave)
+        except OSError:
+            pass
