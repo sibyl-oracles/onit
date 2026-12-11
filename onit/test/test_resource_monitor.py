@@ -20,7 +20,6 @@ import os
 import sys
 import time
 
-import pytest
 
 import onit.lib.resource_monitor as rm
 from onit.lib.resource_monitor import (
@@ -412,7 +411,6 @@ def test_screen_capture_buffers_console_output():
 def test_screen_capture_keeps_token_stream_one_line():
     """Token-by-token writes with no newline accumulate into one line."""
     from onit.ui.text import ChatUI
-    from onit.lib.resource_monitor import ResourceMonitor
 
     ui = ChatUI()
     if not ui._resource_ticker_supported():
@@ -433,7 +431,6 @@ def test_screen_capture_keeps_token_stream_one_line():
 def test_screen_capture_spinner_frames_do_not_accumulate():
     """The thinking spinner's CR-rewrites replace frames, never pile up."""
     from onit.ui.text import ChatUI
-    from onit.lib.resource_monitor import ResourceMonitor
 
     ui = ChatUI()
     if not ui._resource_ticker_supported():
