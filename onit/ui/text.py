@@ -166,6 +166,10 @@ class ChatUI:
         # not answering.  Empty until then, and then the line omits the field.
         self.session_name = ""
         self.data_path = ""  # set when code files are saved to a data directory
+        # Live CPU/GPU sampler: one daemon thread, snapshot read per render.
+        # Started only when the footer actually renders (lazy), so a ChatUI
+        # used for pure formatting does not spawn a thread.
+        self._resource_monitor = None
         self._context_pct: float = 0.0  # context window usage 0-100, updated after each LLM call
         self._context_max_tokens: int = 0  # max context window size in tokens
         self._max_output_tokens: int = 0  # max tokens one response may produce
@@ -495,7 +499,34 @@ class ChatUI:
             )
         if not stats:
             return []
+
+        # Live resource line rides under the same rule, refreshed at every
+        # render so each agent response carries the newest CPU/GPU reading.
+        res = self._resource_line()
+        if res:
+            stats = f"{stats} · {res}"
         return [Align.left(Text(stats, style="dim"))]
+
+    def _resource_line(self) -> str:
+        """Latest CPU/GPU usage as a footer segment, '' when nothing to show.
+
+        The monitor starts on first use and runs for the life of the UI: a
+        sampler thread at a 2s cadence is cheaper than probing per render,
+        and the UI renders far more often than the machine changes its mind.
+        """
+        if self._resource_monitor is None:
+            try:
+                from onit.lib.resource_monitor import ResourceMonitor
+
+                self._resource_monitor = ResourceMonitor().start()
+            except Exception:
+                self._resource_monitor = False  # sentinel: do not retry every render
+                return ""
+        if self._resource_monitor is False:
+            return ""
+        from onit.lib.resource_monitor import format_resource_line
+
+        return format_resource_line(self._resource_monitor.snapshot())
 
     def _render_welcome_panel(self) -> Group:
         """Render welcome message when no messages exist."""
