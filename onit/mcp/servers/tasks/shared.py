@@ -350,6 +350,8 @@ def get_file_content(file_path: str) -> tuple[str, str]:
 #   3. Excluded directories + nice — heavyweight dependency/cache dirs are
 #      skipped even when not hidden, and grep runs at low CPU priority so a
 #      worst-case scan cannot starve the host while it runs.
+from onit.mcp.servers.tasks.resource_guard import nice_prefix
+
 HARD_RESULT_CAP = 500
 GREP_MAX_FILE_MB = 50
 GREP_EXCLUDE_DIRS = (
@@ -407,7 +409,7 @@ def search_directory_impl(
             prune += f" -o -name {shlex.quote(d)}"
 
         cmd = (
-            f"nice -n 10 find . \\( {prune} \\) -prune -o -type f "
+            f"{nice_prefix('find .')} \\( {prune} \\) -prune -o -type f "
             f"-size -{GREP_MAX_FILE_MB}M -name {shlex.quote(file_pattern)} -print0 "
             f"| xargs -0 grep -nIEH{'i' if not case_sensitive else ''} -- {shlex.quote(pattern)} 2>/dev/null "
             f"| head -n {max_results}"
