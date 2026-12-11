@@ -46,7 +46,6 @@ from rich.align import Align
 from rich.theme import Theme
 from rich.status import Status
 from rich.rule import Rule
-from rich.segment import Segment
 from rich.table import Table
 from rich.box import Box
 from rich.box import ROUNDED, HEAVY
