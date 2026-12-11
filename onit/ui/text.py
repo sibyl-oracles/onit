@@ -81,6 +81,26 @@ class Message:
     name: str = ""
 
 
+class _StampedConsole(Console):
+    """A Console that remembers the instant of its last write.
+
+    The resource ticker reads the stamp to stay off stdout for a beat
+    after the UI has printed anything, so a usage repaint can never land
+    in the middle of a streaming token or a tool-result line.  Subclass
+    rather than wrap: every call site keeps its signature, and Rich's own
+    internals (spinner, status) flow through the same hook.
+    """
+
+    def _write_buffer(self) -> None:
+        ui = getattr(self, "_ui", None)
+        if ui is not None:
+            with ui._stdout_lock:
+                ui._last_ui_write = time.monotonic()
+                super()._write_buffer()
+        else:
+            super()._write_buffer()
+
+
 class ChatUI:
     """Terminal front end; one of the ChatUIProtocol implementations chat()
     reports through (see onit/contract/protocol.py)."""
@@ -131,7 +151,8 @@ class ChatUI:
         self.show_logs = show_logs
         self.show_intermediate = show_intermediate
         self.set_theme(theme)
-        self.console = Console(theme=self.theme)
+        self.console = _StampedConsole(theme=self.theme)
+        self.console._ui = self  # ticker reads the last-write stamp off this
         self.status = Status(
             f"[{self.theme.styles.get('prompt', 'bold dark_blue')}] 💡 {agent_cursor}...[/]",
             spinner="dots",
@@ -170,6 +191,25 @@ class ChatUI:
         # Started only when the footer actually renders (lazy), so a ChatUI
         # used for pure formatting does not spawn a thread.
         self._resource_monitor = None
+        # Live resource ticker: a daemon thread that repaints the usage line
+        # on the terminal's bottom row every couple of seconds *while a turn
+        # runs*, so monitoring does not wait for the turn to end.  A scroll
+        # region (DECSTBM) keeps the bottom row outside the scrolling area,
+        # which is what lets it write there without disturbing streamed
+        # output above.  Started at turn_start, stopped before the prompt
+        # redraws; a non-tty stdout never starts it.
+        self._resource_ticker_thread: "threading.Thread | None" = None
+        self._resource_ticker_stop: "threading.Event | None" = None
+        self._resource_ticker_lock = threading.Lock()
+        self._resource_region_h = 0  # terminal height the scroll region was set for
+        # Monotonic instant of the last write the UI made to the console.
+        # The ticker stays quiet for a beat after any UI output, so it can
+        # never interleave with a streaming token or a tool-result line.
+        self._last_ui_write = 0.0
+        # Serializes raw stdout writes between the ticker and the turn's own
+        # output (streaming tokens, cursor blinks, the thinking spinner), so
+        # an escape sequence injected mid-write can never garble a line.
+        self._stdout_lock = threading.Lock()
         self._context_pct: float = 0.0  # context window usage 0-100, updated after each LLM call
         self._context_max_tokens: int = 0  # max context window size in tokens
         self._max_output_tokens: int = 0  # max tokens one response may produce
@@ -744,8 +784,7 @@ class ChatUI:
 
         def _animate() -> None:
             # Show blinking block cursor while thinking
-            sys.stdout.write("\033[?25h\033[1 q")
-            sys.stdout.flush()
+            self._raw_write("\033[?25h\033[1 q")
             msg_idx = 0
             frame_idx = 0
             ticks = 0
@@ -753,8 +792,7 @@ class ChatUI:
                 frame = _FRAMES[frame_idx % len(_FRAMES)]
                 msg = self._spinner_messages[msg_idx % len(self._spinner_messages)]
                 line = f"\r\033[1;96m{frame} {msg}\033[0m\033[K"
-                sys.stdout.write(line)
-                sys.stdout.flush()
+                self._raw_write(line)
                 frame_idx += 1
                 ticks += 1
                 # Rotate message every ~30 frames (~2.4s at 80ms/frame)
@@ -777,8 +815,7 @@ class ChatUI:
         self._thinking_stop_event = None
         self._thinking_thread = None
         # Erase the entire current line and restore blinking block cursor
-        sys.stdout.write("\r\033[2K\033[?25h\033[1 q")
-        sys.stdout.flush()
+        self._raw_write("\r\033[2K\033[?25h\033[1 q")
 
     def start_thinking(self) -> None:
         """Public API: start the animated thinking spinner."""
@@ -787,6 +824,130 @@ class ChatUI:
     def stop_thinking(self) -> None:
         """Public API: stop the animated thinking spinner."""
         self._stop_thinking_spinner()
+
+    def _raw_write(self, s: str) -> None:
+        """Write raw text to stdout under the ticker's lock and stamp it.
+
+        Streaming tokens, the blinking cursor, and the spinner write to
+        stdout directly; routing them through here means a bottom-row
+        usage repaint can never interleave with a partial write, and the
+        ticker's quiet period sees them just as it sees Console output.
+        """
+        with self._stdout_lock:
+            self._last_ui_write = time.monotonic()
+            sys.stdout.write(s)
+            sys.stdout.flush()
+
+    # ── Live resource ticker ─────────────────────────────────────────────
+    # The stats footer only re-renders when the panel redraws, which is to
+    # say at the prompt: for the whole length of a turn -- thinking, tool
+    # calls, a long stream -- the usage numbers sat frozen.  The ticker
+    # below repaints them live instead.  The trick that makes a bottom-row
+    # write safe against ordinary scrolling output is a DECSTBM scroll
+    # region: while the ticker runs, rows 1..h-1 scroll and the bottom row
+    # is reserved, so text the turn prints above never pushes the usage
+    # line off the screen and the usage line never pushes anything up.
+
+    _TICKER_INTERVAL_S = 2.0
+
+    def _resource_ticker_start(self) -> None:
+        """Begin repainting the usage line every few seconds, turn-long.
+
+        Idempotent.  A terminal that cannot take a scroll region (pipe,
+        IDE captured output, CI) never starts the thread: the footer
+        falls back to updating at each response as before.
+        """
+        with self._resource_ticker_lock:
+            if self._resource_ticker_thread and self._resource_ticker_thread.is_alive():
+                return
+            if not self._resource_ticker_supported():
+                return
+            if self._resource_monitor is None:
+                try:
+                    from onit.lib.resource_monitor import ResourceMonitor
+
+                    self._resource_monitor = ResourceMonitor().start()
+                except Exception:
+                    self._resource_monitor = False
+            if not self._resource_monitor or self._resource_monitor is False:
+                return
+            self._resource_region_h = 0  # force a fresh region on first tick
+            self._resource_ticker_stop = threading.Event()
+            self._resource_ticker_thread = threading.Thread(
+                target=self._resource_ticker_loop,
+                name="onit-resource-ticker",
+                daemon=True,
+            )
+            self._resource_ticker_thread.start()
+
+    def _resource_ticker_stop_now(self) -> None:
+        """Stop the ticker and restore a full-screen scroll region."""
+        with self._resource_ticker_lock:
+            thread, self._resource_ticker_thread = self._resource_ticker_thread, None
+            stop = self._resource_ticker_stop
+            self._resource_ticker_stop = None
+        if stop:
+            stop.set()
+        if thread and thread.is_alive():
+            thread.join(timeout=1.0)
+        self._resource_ticker_clear()
+
+    def _resource_ticker_supported(self) -> bool:
+        """True only when stdout is a real terminal we can set a region on."""
+        try:
+            return sys.stdout.isatty() and sys.stdout.fileno() >= 0
+        except (ValueError, AttributeError, OSError):
+            return False
+
+    def _resource_ticker_loop(self) -> None:
+        stop = self._resource_ticker_stop
+        while stop and not stop.wait(self._TICKER_INTERVAL_S):
+            try:
+                self._resource_ticker_tick()
+            except Exception:
+                # Any terminal hiccup ends the ticker for this turn; the
+                # footer still updates per response as the fallback.
+                break
+
+    def _resource_ticker_tick(self) -> None:
+        """One repaint of the bottom-row usage line, region kept current.
+
+        No quiet-period check: every UI write path -- Console output and
+        raw token writes alike -- serializes on ``_stdout_lock``, so the
+        ticker's write is atomic with respect to all of them and cannot
+        garble a line, however busy the turn is.
+        """
+        line = self._resource_line()
+        if not line:
+            return
+        term_w, term_h = self.console.size
+        with self._stdout_lock:
+            if self._resource_region_h != term_h:
+                # (Re)set the scroll region to rows 1..h-1, leaving the
+                # bottom row outside it.  Set on first tick and again on
+                # any terminal resize.
+                sys.stdout.write(f"\x1b[1;{max(term_h - 1, 1)}r")
+                self._resource_region_h = term_h
+            sys.stdout.write("\x1b7")            # save cursor
+            sys.stdout.write("\x1b[%d;1H" % term_h)  # jump to the bottom row
+            sys.stdout.write("\x1b[2K")          # clear that row
+            sys.stdout.write(line[:term_w])
+            sys.stdout.write("\x1b8")            # restore cursor
+            sys.stdout.flush()
+
+    def _resource_ticker_clear(self) -> None:
+        """Erase the bottom-row line and give the terminal back its full
+        scroll region, so the prompt redraw owns every row again."""
+        if not self._resource_region_h:
+            return
+        with self._stdout_lock:
+            sys.stdout.write("\x1b7")
+            sys.stdout.write("\x1b[2K\r")  # clear the bottom row's contents
+            sys.stdout.write("\x1b[r")     # restore full-screen scrolling
+            sys.stdout.write("\x1b8")
+            sys.stdout.flush()
+        self._resource_region_h = 0
+
 
     # ── Context usage display ──────────────────────────────────────
 
@@ -1281,17 +1442,13 @@ class ChatUI:
     def _show_stream_cursor(self) -> None:
         """Hide terminal cursor and show a blinking white block."""
         if not self._stream_cursor_shown:
-            sys.stdout.write("\033[?25l")  # hide terminal cursor
-            sys.stdout.write("\033[5m\u2588\033[0m")  # blinking white block
-            sys.stdout.flush()
+            self._raw_write("\033[?25l\033[5m\u2588\033[0m")  # hide cursor, blink block
             self._stream_cursor_shown = True
 
     def _erase_stream_cursor(self) -> None:
         """Remove the blinking block and restore the terminal cursor."""
         if self._stream_cursor_shown:
-            sys.stdout.write("\b \b")  # erase the block char
-            sys.stdout.write("\033[?25h")  # restore terminal cursor
-            sys.stdout.flush()
+            self._raw_write("\b \b\033[?25h")
             self._stream_cursor_shown = False
 
     # ── Intermediate-turn fold ───────────────────────────────────────────
@@ -1312,9 +1469,7 @@ class ChatUI:
         beeping rendering this fold shipped with).  The line count comes from
         _emit's newline tally instead -- pure software, zero round-trips.
         """
-        sys.stdout.write(f"\033[{lines_up}F")  # up n lines, column 1
-        sys.stdout.write("\033[J")  # clear to end of screen
-        sys.stdout.flush()
+        self._raw_write(f"\033[{lines_up}F\033[J")  # up n lines, clear below
 
     def stream_fold(self, summary: str = "") -> None:
         """Retract this turn's streamed narration, leaving a one-line step marker.
@@ -1388,6 +1543,10 @@ class ChatUI:
         self._turn_start_time = time.monotonic()
         self._last_run_stats = ""
         self._last_run_metrics = None
+        # From here until the prompt redraws, the usage line lives on the
+        # bottom row and refreshes on its own, so the user watches CPU/GPU
+        # while the turn works instead of reading a frozen number after it.
+        self._resource_ticker_start()
 
     def record_run_stats(
         self, metrics: dict | None = None, *, elapsed: float | None = None, token_rate: bool = True
@@ -1534,16 +1693,16 @@ class ChatUI:
                     else f"┌─ 🤖 AI [{self.format_timestamp()}]",
                     style=self.theme.styles.get("assistant", "bold magenta"),
                 )
-                print(self._stream_pending.lstrip(), end="", flush=True)
+                self._raw_write(self._stream_pending.lstrip())
                 self._stream_pending = ""
                 self._show_stream_cursor()
         else:
             if display.strip():
                 # Non-whitespace: flush any buffered trailing whitespace then print
                 if self._trail_buf:
-                    print(self._trail_buf, end="", flush=True)
+                    self._raw_write(self._trail_buf)
                     self._trail_buf = ""
-                print(display, end="", flush=True)
+                self._raw_write(display)
                 self._show_stream_cursor()
             else:
                 # Whitespace-only token: buffer it; discard if stream ends before real content
@@ -2414,6 +2573,7 @@ class ChatUI:
         """Get user input from the console with history support (up/down arrows)"""
         self.stop_status()
         self.stop_thinking()  # ensure no spinner thread is writing to stdout while user types
+        self._resource_ticker_stop_now()  # bottom row back to the prompt's use
         while True:
             self.console.clear()
             self.console.print(self.render())
