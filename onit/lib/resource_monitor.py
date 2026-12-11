@@ -50,53 +50,117 @@ SAMPLE_INTERVAL_S = 2.0
 # nvidia-smi lives here when a GPU is present; probed once, not per sample.
 _NVIDIA_SMI = shutil.which("nvidia-smi")
 
-# One sample of every GPU: index, name, util %, mem used/total in MiB.
-_NVIDIA_QUERY = "index,name,utilization.gpu,memory.used,memory.total"
+# One sample of every GPU: index, UUID, name, util %, mem used/total in MiB.
+_NVIDIA_QUERY = "index,uuid,name,utilization.gpu,memory.used,memory.total"
+# Per-process compute apps: which pid is on which GPU, and how much memory.
+_NVIDIA_APPS_QUERY = "pid,gpu_uuid,used_memory"
+
+
+class GpuSample:
+    """One GPU onit is using.  Fields None when unknown."""
+
+    __slots__ = ("index", "name", "util_pct", "mem_used_mb", "mem_total_mb")
+
+    def __init__(self, index, name="", util_pct=None, mem_used_mb=None, mem_total_mb=None):
+        self.index = index
+        self.name = name
+        self.util_pct = util_pct
+        self.mem_used_mb = mem_used_mb
+        self.mem_total_mb = mem_total_mb
 
 
 class ResourceSample:
-    """One reading.  Fields are None when unknown -- absence is information."""
+    """One reading.  Fields are None when unknown -- absence is information.
 
-    __slots__ = ("ts", "cpu_sys_pct", "proc_cpu_pct", "proc_mem_mb",
-                 "gpu_index", "gpu_name", "gpu_util_pct", "gpu_mem_used_mb", "gpu_mem_total_mb")
+    ``gpus`` lists only the GPUs onit's process tree is actually using
+    (matched via nvidia-smi's per-process compute apps), not merely the
+    first GPU on the host.
+    """
+
+    __slots__ = ("ts", "cpu_sys_pct", "proc_cpu_pct", "proc_mem_mb", "gpus")
 
     def __init__(self):
         self.ts = 0.0
         self.cpu_sys_pct: "float | None" = None
         self.proc_cpu_pct: "float | None" = None
         self.proc_mem_mb: "float | None" = None
-        self.gpu_index: "int | None" = None
-        self.gpu_name: str = ""
-        self.gpu_util_pct: "float | None" = None
-        self.gpu_mem_used_mb: "float | None" = None
-        self.gpu_mem_total_mb: "float | None" = None
+        self.gpus: "list[GpuSample]" = []
+
+
+def _pids() -> set:
+    """PIDs of this process tree (the UI plus all live descendants)."""
+    try:
+        proc = psutil.Process(os.getpid())
+        return {os.getpid()} | {k.pid for k in proc.children(recursive=True)}
+    except Exception:
+        return {os.getpid()}
 
 
 def _sample_gpu(sample: ResourceSample) -> None:
-    """Fill GPU fields from nvidia-smi, or leave them None when there is none.
+    """Fill ``sample.gpus`` with the GPUs onit is actually using.
 
-    The first GPU only: the footer is one line, and a multi-GPU host wants a
-    summary, not a table -- aggregate across devices if this grows.
+    Two nvidia-smi reads per tick:
+
+      * a device sweep (all GPUs: util, memory), and
+      * a per-process query mapping pids to GPU UUIDs.
+
+    A GPU enters the footer only when one of onit's own pids shows up on
+    it, so on a shared multi-GPU host the line reflects our devices, not
+    whichever card nvidia-smi lists first.  If the per-process query comes
+    back empty (older driver, busy GPU) we fall back to any GPU with
+    nonzero utilization; only if that too fails does the footer drop its
+    GPU segment for a tick.
     """
     if not _NVIDIA_SMI:
         return
     try:
-        out = subprocess.run(
+        sweep = subprocess.run(
             [_NVIDIA_SMI, f"--query-gpu={_NVIDIA_QUERY}", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=5,
         ).stdout.strip()
-        if not out:
+        if not sweep:
             return
-        first = out.splitlines()[0]
-        idx, name, util, used, total = [f.strip() for f in first.split(",")]
-        sample.gpu_index = int(idx)
-        sample.gpu_name = name
-        sample.gpu_util_pct = float(util)
-        sample.gpu_mem_used_mb = float(used)
-        sample.gpu_mem_total_mb = float(total)
+        by_uuid = {}
+        for line in sweep.splitlines():
+            f = [x.strip() for x in line.split(",")]
+            if len(f) >= 6:
+                by_uuid[f[1]] = (int(f[0]), f[2], float(f[3]), float(f[4]), float(f[5]))
+        if not by_uuid:
+            return
+
+        ours: "dict[str, None]" = {}
+        mine = _pids()
+        apps = subprocess.run(
+            [_NVIDIA_SMI, f"--query-compute-apps={_NVIDIA_APPS_QUERY}", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if apps.returncode == 0 and apps.stdout.strip():
+            for line in apps.stdout.strip().splitlines():
+                f = [x.strip() for x in line.split(",")]
+                if len(f) >= 2:
+                    try:
+                        pid = int(float(f[0]))
+                    except ValueError:
+                        continue
+                    if pid in mine and f[1] in by_uuid:
+                        ours.setdefault(f[1])
+        if not ours:
+            # Per-process attribution unavailable: fall back to GPUs that
+            # are visibly busy, so the footer still says *something*.
+            for uuid, (idx, name, util, used, total) in by_uuid.items():
+                if util > 0 or used > 0:
+                    ours.setdefault(uuid)
+
+        sample.gpus = [
+            GpuSample(idx, name, util, used, total)
+            for uuid, (idx, name, util, used, total) in sorted(
+                by_uuid.items(), key=lambda kv: kv[1][0]
+            )
+            if uuid in ours
+        ]
     except Exception:
-        # GPU busy, driver hiccup, timeout: leave the last fields None rather
-        # than killing the sampler.  The next tick usually succeeds.
+        # GPU busy, driver hiccup, timeout: leave gpus empty rather than
+        # killing the sampler.  The next tick usually succeeds.
         pass
 
 
@@ -165,6 +229,10 @@ class ResourceMonitor:
 def format_resource_line(sample: ResourceSample) -> str:
     """One dim footer segment: ``⚡ sys 34% · onit 12% 1.2 GB · GPU0 45% 3.2/8.0 GB``.
 
+    The GPU segments cover exactly the devices onit's process tree is using
+    (matched through nvidia-smi's compute-app list), so on a multi-GPU host
+    the line shows our cards — possibly several — not the host's first GPU.
+
     Drops absent fields instead of printing blanks or ``--``, so a box
     without a GPU gets a CPU/RAM-only line and a dead sampler gets ''.
     """
@@ -175,12 +243,14 @@ def format_resource_line(sample: ResourceSample) -> str:
         cpu = f"{sample.proc_cpu_pct:.0f}%" if sample.proc_cpu_pct is not None else "?"
         mem = f"{sample.proc_mem_mb / 1024:.1f} GB" if sample.proc_mem_mb is not None else ""
         parts.append(f"onit {cpu}{(' ' + mem) if mem else ''}")
-    if sample.gpu_util_pct is not None:
+    for g in sample.gpus:
+        if g.util_pct is None:
+            continue
         mem = ""
-        if sample.gpu_mem_used_mb is not None and sample.gpu_mem_total_mb:
-            mem = f" {sample.gpu_mem_used_mb / 1024:.1f}/{sample.gpu_mem_total_mb / 1024:.1f} GB"
-        label = f"GPU{sample.gpu_index}" if sample.gpu_index is not None else "GPU"
-        parts.append(f"{label} {sample.gpu_util_pct:.0f}%{mem}")
+        if g.mem_used_mb is not None and g.mem_total_mb:
+            mem = f" {g.mem_used_mb / 1024:.1f}/{g.mem_total_mb / 1024:.1f} GB"
+        label = f"GPU{g.index}" if g.index is not None else "GPU"
+        parts.append(f"{label} {g.util_pct:.0f}%{mem}")
     if not parts:
         return ""
     return "⚡ " + " · ".join(parts)
