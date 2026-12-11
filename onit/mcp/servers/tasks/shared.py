@@ -339,6 +339,32 @@ def get_file_content(file_path: str) -> tuple[str, str]:
 # server-specific.
 
 
+# Resource guards for the recursive grep. A model can point this tool at a
+# huge tree (node_modules, model weights, data dumps); unbounded grep there
+# has exhausted production servers. Three defenses, in order of impact:
+#   1. HARD_RESULT_CAP — the model may pass max_results=100000; the server
+#      clamps it so `head -n` stops the pipeline early.
+#   2. -I (binary-files=without-match) — skips binaries instead of scanning
+#      and printing "Binary file matches", which also avoids megabyte lines
+#      from bundles (the 300-char clip below is the second line of defense).
+#   3. Excluded directories + nice — heavyweight dependency/cache dirs are
+#      skipped even when not hidden, and grep runs at low CPU priority so a
+#      worst-case scan cannot starve the host while it runs.
+HARD_RESULT_CAP = 500
+GREP_MAX_FILE_MB = 50
+GREP_EXCLUDE_DIRS = (
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    "target",
+    ".git",
+    ".onit",
+)
+
+
 def search_directory_impl(
     directory: Optional[str],
     pattern: Optional[str],
@@ -364,14 +390,28 @@ def search_directory_impl(
                 }
             )
 
-        grep_flags = "-rn"
-        if not case_sensitive:
-            grep_flags += "i"
-        grep_flags += "E"
+        # find prunes heavyweight directories (hidden dirs unless requested,
+        # plus the known dependency/cache list), skips files larger than
+        # GREP_MAX_FILE_MB, and feeds grep via NUL-delimited xargs so odd
+        # filenames survive. -H keeps the "file:line:content" shape even when
+        # grep is handed a single file. nice keeps a worst-case scan from
+        # starving the host.
+        max_results = max(1, min(int(max_results), HARD_RESULT_CAP))
 
-        exclude = "" if include_hidden else "--exclude-dir='.[!.]*' --exclude='.[!.]*'"
+        prune = r"-path '*/.*' -o -name .onit"
+        if include_hidden:
+            prune = r"-name .onit"
+        for d in GREP_EXCLUDE_DIRS:
+            if d == ".onit":
+                continue
+            prune += f" -o -name {shlex.quote(d)}"
 
-        cmd = f"grep {grep_flags} {exclude} --include={shlex.quote(file_pattern)} {shlex.quote(pattern)} . 2>/dev/null | head -n {int(max_results)}"
+        cmd = (
+            f"nice -n 10 find . \\( {prune} \\) -prune -o -type f "
+            f"-size -{GREP_MAX_FILE_MB}M -name {shlex.quote(file_pattern)} -print0 "
+            f"| xargs -0 grep -nIEH{'i' if not case_sensitive else ''} -- {shlex.quote(pattern)} 2>/dev/null "
+            f"| head -n {max_results}"
+        )
 
         result = run_command(cmd, cwd=dir_path)
 
