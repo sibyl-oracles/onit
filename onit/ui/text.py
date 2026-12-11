@@ -46,11 +46,16 @@ from rich.align import Align
 from rich.theme import Theme
 from rich.status import Status
 from rich.rule import Rule
+from rich.segment import Segment
 from rich.table import Table
 from rich.box import Box
 from rich.box import ROUNDED, HEAVY
 from datetime import datetime
 import re
+
+# Matches complete ANSI/VT escape sequences (CSI, OSC, and simple two-char
+# ones) for stripping in the screen-capture buffer.
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 
 from typing import Optional, Literal, Union
 
@@ -99,6 +104,31 @@ class _StampedConsole(Console):
                 super()._write_buffer()
         else:
             super()._write_buffer()
+
+
+class _CapturingConsole(_StampedConsole):
+    """A Console that feeds everything it renders to the live-screen buffer.
+
+    During a turn the resource ticker repaints the whole screen every couple
+    of seconds.  To repaint it must know what is on it, and asking the
+    terminal (DSR) means reading stdin, which blocks the turn.  So instead
+    of asking, this console remembers: every render that passes through it
+    is flattened to text and appended to a ring buffer of lines.  The
+    buffer is the ticker's model of the screen -- an honest copy of what
+    the turn printed, minus ANSI escapes, minus anything that scrolled off.
+
+    Styling is intentionally dropped: escape codes in a re-printed tail can
+    arrive split across repaints and leave the row half-styled, and the
+    transcript's job during a turn is to be readable, not pretty.  The
+    styled panels return at the next prompt redraw as they always have.
+    """
+
+    def _write_buffer(self) -> None:
+        ui = getattr(self, "_ui", None)
+        if ui is not None and ui._screen_capture_on:
+            text = self._render_buffer(self._buffer[:])
+            ui._screen_note(text)
+        super()._write_buffer()
 
 
 class ChatUI:
@@ -151,7 +181,7 @@ class ChatUI:
         self.show_logs = show_logs
         self.show_intermediate = show_intermediate
         self.set_theme(theme)
-        self.console = _StampedConsole(theme=self.theme)
+        self.console = _CapturingConsole(theme=self.theme)
         self.console._ui = self  # ticker reads the last-write stamp off this
         self.status = Status(
             f"[{self.theme.styles.get('prompt', 'bold dark_blue')}] 💡 {agent_cursor}...[/]",
@@ -202,6 +232,14 @@ class ChatUI:
         self._resource_ticker_stop: "threading.Event | None" = None
         self._resource_ticker_lock = threading.Lock()
         self._resource_region_h = 0  # terminal height the scroll region was set for
+        # The live screen: the turn's printed output, kept as plain lines so
+        # the ticker can repaint the whole screen instead of one bottom row.
+        # Captured at the single choke point every Console write flows
+        # through (_CapturingConsole._write_buffer); raw writes reach it
+        # through _screen_note directly.
+        self._screen_capture_on = False  # on only while the ticker paints
+        self._screen_lines: deque[str] = deque(maxlen=200)
+        self._screen_partial = ""  # chars printed after the last newline
         # Monotonic instant of the last write the UI made to the console.
         # The ticker stays quiet for a beat after any UI output, so it can
         # never interleave with a streaming token or a tool-result line.
@@ -835,18 +873,29 @@ class ChatUI:
         """
         with self._stdout_lock:
             self._last_ui_write = time.monotonic()
+            if self._screen_capture_on and s and "\b" not in s:
+                self._screen_note(s)
             sys.stdout.write(s)
             sys.stdout.flush()
 
     # ── Live resource ticker ─────────────────────────────────────────────
     # The stats footer only re-renders when the panel redraws, which is to
     # say at the prompt: for the whole length of a turn -- thinking, tool
-    # calls, a long stream -- the usage numbers sat frozen.  The ticker
-    # below repaints them live instead.  The trick that makes a bottom-row
-    # write safe against ordinary scrolling output is a DECSTBM scroll
-    # region: while the ticker runs, rows 1..h-1 scroll and the bottom row
-    # is reserved, so text the turn prints above never pushes the usage
-    # line off the screen and the usage line never pushes anything up.
+    # calls, a long stream -- the usage numbers sat frozen, and everything
+    # printed between the top and that frozen footer just kept piling up.
+    # The ticker fixes both: while the turn runs it repaints the *whole
+    # screen* every couple of seconds -- the turn's accumulated transcript
+    # on the rows above, the usage line pinned to the bottom row, nothing
+    # stale in between.  What makes that possible without asking the
+    # terminal anything (a cursor-position round-trip would block the turn
+    # reading stdin) is the capture buffer: every line the turn prints
+    # flows through _CapturingConsole or _raw_write into _screen_lines, and
+    # each tick clears the screen and re-prints the buffer's tail.  A
+    # DECSTBM scroll region keeps the bottom row outside the scroll area so
+    # a repaint can never push the usage line off, and _stdout_lock
+    # serializes each repaint against the turn's own writes.
+    # Non-tty stdout never starts the ticker; the per-response footer
+    # fallback still applies there.
 
     _TICKER_INTERVAL_S = 2.0
 
@@ -872,6 +921,9 @@ class ChatUI:
             if not self._resource_monitor or self._resource_monitor is False:
                 return
             self._resource_region_h = 0  # force a fresh region on first tick
+            self._screen_capture_on = True  # transcript starts feeding the buffer
+            self._screen_lines.clear()
+            self._screen_partial = ""
             self._resource_ticker_stop = threading.Event()
             self._resource_ticker_thread = threading.Thread(
                 target=self._resource_ticker_loop,
@@ -892,6 +944,45 @@ class ChatUI:
             thread.join(timeout=1.0)
         self._resource_ticker_clear()
 
+    def _screen_note(self, text: str) -> None:
+        """Feed printed text into the live-screen buffer, one call per write.
+
+        Called from _CapturingConsole._write_buffer (every Console render)
+        and from _raw_write (streamed tokens, spinner frames).  Escape
+        sequences are stripped and carriage returns honored, so the
+        thinking spinner's ``\\r<escape>frame`` rewrites replace the
+        previous frame instead of accumulating; lines are split on
+        newlines, complete ones append to the ring buffer, and a trailing
+        fragment is parked in _screen_partial and prepended to the next
+        write, which is what keeps a token-by-token stream one coherent
+        line instead of one buffer line per token.
+        """
+        if not text:
+            return
+        text = _ANSI_RE.sub("", text)
+        with self._resource_ticker_lock:
+            text = self._screen_partial + text
+            self._screen_partial = ""
+            # A carriage return rewrites the current line in place: keep
+            # only what follows the last one.
+            head, sep, text = text.rpartition("\r")
+            if sep and "\n" in head:
+                self._screen_lines.extend(
+                    line for line in head.split("\n")[:-1] if line
+                )
+            elif sep:
+                text = text or ""
+                if not text:
+                    return
+            if text.endswith("\n"):
+                lines = text.split("\n")[:-1]
+            else:
+                lines = text.split("\n")
+                self._screen_partial = lines.pop()
+            for line in lines:
+                if line:
+                    self._screen_lines.append(line)
+
     def _resource_ticker_supported(self) -> bool:
         """True only when stdout is a real terminal we can set a region on."""
         try:
@@ -910,17 +1001,24 @@ class ChatUI:
                 break
 
     def _resource_ticker_tick(self) -> None:
-        """One repaint of the bottom-row usage line, region kept current.
+        """One full-screen repaint: transcript above, usage line on the bottom row.
 
-        No quiet-period check: every UI write path -- Console output and
-        raw token writes alike -- serializes on ``_stdout_lock``, so the
-        ticker's write is atomic with respect to all of them and cannot
-        garble a line, however busy the turn is.
+        Every UI write path -- Console output and raw token writes alike --
+        serializes on ``_stdout_lock``, so the ticker's write is atomic with
+        respect to all of them and cannot garble a line, however busy the
+        turn is.  The screen is cleared and the captured transcript re-printed
+        from scratch each tick, so nothing between the header and the footer
+        can ever go stale or pile up.
         """
         line = self._resource_line()
         if not line:
             return
         term_w, term_h = self.console.size
+        # Snapshot the transcript *outside* the lock: _screen_lines only
+        # changes under the same lock, so a consistent view costs a copy.
+        with self._resource_ticker_lock:
+            body_lines = list(self._screen_lines)
+            partial = self._screen_partial
         with self._stdout_lock:
             if self._resource_region_h != term_h:
                 # (Re)set the scroll region to rows 1..h-1, leaving the
@@ -928,23 +1026,40 @@ class ChatUI:
                 # any terminal resize.
                 sys.stdout.write(f"\x1b[1;{max(term_h - 1, 1)}r")
                 self._resource_region_h = term_h
-            sys.stdout.write("\x1b7")            # save cursor
-            sys.stdout.write("\x1b[%d;1H" % term_h)  # jump to the bottom row
-            sys.stdout.write("\x1b[2K")          # clear that row
+            # Full repaint: clear everything, home the cursor, re-print the
+            # transcript's tail into the rows above the pinned bottom row.
+            sys.stdout.write("\x1b[H\x1b[2J")
+            body_rows = max(term_h - 1, 1)
+            shown: list[str] = []
+            if partial:
+                shown.append(partial)
+            shown.extend(body_lines)
+            width = max(term_w - 1, 10)
+            wrapped: list[str] = []
+            for text in shown:
+                while len(text) > width:
+                    wrapped.append(text[:width])
+                    text = text[width:]
+                wrapped.append(text)
+            for text in wrapped[-body_rows:]:
+                sys.stdout.write("\x1b[K" + text[:term_w] + "\n")
+            # The last "\n" scrolled one row inside the region, which is
+            # what leaves the bottom row free; pin the usage line there.
+            sys.stdout.write("\x1b[%d;1H" % term_h)
+            sys.stdout.write("\x1b[2K")
             sys.stdout.write(line[:term_w])
-            sys.stdout.write("\x1b8")            # restore cursor
             sys.stdout.flush()
 
     def _resource_ticker_clear(self) -> None:
-        """Erase the bottom-row line and give the terminal back its full
+        """Erase the live screen and give the terminal back its full
         scroll region, so the prompt redraw owns every row again."""
-        if not self._resource_region_h:
-            return
+        with self._resource_ticker_lock:
+            self._screen_capture_on = False
+            self._screen_lines.clear()
+            self._screen_partial = ""
         with self._stdout_lock:
-            sys.stdout.write("\x1b7")
-            sys.stdout.write("\x1b[2K\r")  # clear the bottom row's contents
+            sys.stdout.write("\x1b[H\x1b[2J")  # wipe the live screen
             sys.stdout.write("\x1b[r")     # restore full-screen scrolling
-            sys.stdout.write("\x1b8")
             sys.stdout.flush()
         self._resource_region_h = 0
 

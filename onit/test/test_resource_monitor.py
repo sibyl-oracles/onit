@@ -259,3 +259,237 @@ def test_sample_empty_when_idle_and_no_apps(monkeypatch):
     s = ResourceSample()
     rm._sample_gpu(s)
     assert s.gpus == []
+
+
+# ── Full-screen repaint ─────────────────────────────────────────────────────
+# The ticker repaints the WHOLE screen every tick: the turn's transcript on
+# the rows above, the usage line pinned to the bottom row, nothing stale in
+# between.  These tests drive a pty through pyte so the assertion is made
+# against what the terminal would actually show.
+
+
+def _drain_pty(master, timeout=0.2):
+    import os, select as _sel
+    out = b""
+    while _sel.select([master], [], [], timeout)[0]:
+        out += os.read(master, 65536)
+    return out
+
+
+def _pty_ui(interval=0.2):
+    """A ChatUI wired to a pty with a fast ResourceMonitor; returns (ui, master).
+
+    A reader thread drains the master continuously: a real terminal reads
+    constantly, and without a reader the pty buffer fills and every writer
+    (ticker and test alike) blocks with the stdout lock held -- a deadlock
+    that is an artifact of the harness, not of the code under test.
+    """
+    import os, pty, threading
+    from onit.ui.text import ChatUI
+
+    master, slave = pty.openpty()
+    import fcntl, struct, termios
+    # A bare pty reports 0x0 and the harness's own TERM=dumb makes Rich fall
+    # back to a hard-coded 80x25, so the ticker paints a bottom row the
+    # 24-row pyte replay never sees.  Size the pty (macOS: the ioctl must
+    # target the master fd) and set a real TERM before ChatUI builds its
+    # console.
+    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    # Rich queries the STD fds (not console.file) for size, and pytest's
+    # capture makes those pipes; COLUMNS/LINES are the way it still learns
+    # the real geometry.
+    os.environ["COLUMNS"] = "80"
+    os.environ["LINES"] = "24"
+    os.environ["TERM"] = "xterm-256color"
+    old_stdout = sys.stdout
+    sys.stdout = os.fdopen(os.dup(slave), "w", buffering=1)
+    ui = ChatUI()
+    ui._resource_monitor = ResourceMonitor(interval=interval).start()
+    reader_stop = threading.Event()
+    buf = bytearray()
+
+    def _read():
+        while not reader_stop.is_set():
+            try:
+                chunk = os.read(master, 65536)
+                if not chunk:
+                    break
+                with lock:
+                    buf.extend(chunk)
+            except OSError:
+                break
+
+    lock = threading.Lock()
+    threading.Thread(target=_read, daemon=True).start()
+    ui._reader_stop = reader_stop  # the caller stops the reader, then drains
+    ui._reader_buf = buf
+    ui._reader_lock = lock
+    return ui, master, old_stdout
+
+
+def test_ticker_full_screen_repaint_keeps_screen_clean():
+    """Each tick clears the screen: transcript tail + bottom usage row only.
+
+    Old content printed between ticks must NOT survive as stale clutter --
+    the second tick's output must have erased the first tick's screen.
+    """
+    import pyte
+
+    ui, master, old_stdout = _pty_ui()
+    try:
+        ui._TICKER_INTERVAL_S = 0.3  # fast ticks for the test
+        assert ui._resource_ticker_supported()
+        ui._resource_ticker_start()
+        # Simulate turn output through the UI's console -- the same path
+        # the turn's own writes take -- more lines than a screenful, so
+        # stale content would visibly pile up without the full repaint.
+        for i in range(40):
+            ui.console.print(f"turn line {i:03d}")
+            time.sleep(0.05)
+        ui._resource_ticker_stop_now()
+
+        screen = pyte.Screen(80, 24)
+        stream = pyte.ByteStream(screen)
+        ui._reader_stop.set()
+        time.sleep(0.1)
+        with ui._reader_lock:
+            out = bytes(ui._reader_buf)
+        # A stop can slice a tick in two -- the reader may catch a full
+        # clear without its repaint.  Replay only through the last
+        # complete tick: everything before the final full-screen clear.
+        cut = out.rfind(b"\x1b[H\x1b[2J")
+        if cut > 0:
+            out = out[:cut]
+        stream.feed(out)
+        rows = [screen.display[i] for i in range(len(screen.display))]
+        visible = "\n".join(rows)
+        # The usage line is pinned to the bottom row.
+        assert "sys " in rows[-1], f"usage line not on the bottom row: {rows[-1]!r}"
+        # Only the last lines of the transcript survive -- earlier lines
+        # scrolled off or were cleared, never left as mid-screen clutter.
+        assert "turn line 039" in visible, f"latest line missing:\n{visible}"
+        # Count how many 'turn line' rows are on screen: the transcript is
+        # a bounded tail, not an ever-growing pile.
+        turn_rows = sum(1 for r in rows if "turn line" in r)
+        assert turn_rows <= 23, f"transcript not bounded to the screen: {turn_rows} rows"
+    finally:
+        ui._resource_ticker_stop_now()
+        ui._reader_stop.set()
+        ui._resource_monitor.stop()
+        sys.stdout = old_stdout
+
+
+def test_screen_capture_buffers_console_output():
+    """Console writes land in the buffer as plain, escape-free lines."""
+    from onit.ui.text import ChatUI
+    from onit.lib.resource_monitor import ResourceMonitor
+
+    ui = ChatUI()
+    ui._resource_monitor = ResourceMonitor(interval=0.2).start()
+    # Without a tty stdout the ticker never starts (by design), so these
+    # capture tests turn the buffer on directly.
+    if not ui._resource_ticker_supported():
+        ui._screen_capture_on = True
+    else:
+        ui._resource_ticker_start()
+    try:
+        assert ui._screen_capture_on
+        ui.console.print("hello [bold]rich[/bold] world")
+        ui.console.print("second line")
+        time.sleep(0.05)
+        assert ui._screen_partial == ""
+        assert "hello rich world" in ui._screen_lines
+        assert "second line" in ui._screen_lines
+        assert not any("\x1b" in line for line in ui._screen_lines), (
+            "escape codes leaked into the screen buffer"
+        )
+    finally:
+        ui._resource_ticker_stop_now()
+    assert not ui._screen_capture_on
+    assert not ui._screen_lines and ui._screen_partial == ""
+
+
+def test_screen_capture_keeps_token_stream_one_line():
+    """Token-by-token writes with no newline accumulate into one line."""
+    from onit.ui.text import ChatUI
+    from onit.lib.resource_monitor import ResourceMonitor
+
+    ui = ChatUI()
+    if not ui._resource_ticker_supported():
+        ui._screen_capture_on = True
+    else:
+        ui._resource_ticker_start()
+    try:
+        for tok in ["Hel", "lo ", "wor", "ld"]:
+            ui._raw_write(tok)
+        assert ui._screen_partial == "Hello world"
+        ui._raw_write("\n")
+        assert ui._screen_partial == ""
+        assert ui._screen_lines[-1] == "Hello world"
+    finally:
+        ui._resource_ticker_stop_now()
+
+
+def test_screen_capture_spinner_frames_do_not_accumulate():
+    """The thinking spinner's CR-rewrites replace frames, never pile up."""
+    from onit.ui.text import ChatUI
+    from onit.lib.resource_monitor import ResourceMonitor
+
+    ui = ChatUI()
+    if not ui._resource_ticker_supported():
+        ui._screen_capture_on = True
+    else:
+        ui._resource_ticker_start()
+    try:
+        # A spinner frame: \r + escapes + frame text, no trailing newline.
+        for _ in range(30):
+            ui._raw_write("\r\x1b[1;96m⠋ On it...\x1b[0m\x1b[K")
+        time.sleep(0.05)
+        # The buffer must not hold 30 spinner frames.
+        frames = [l for l in ui._screen_lines if "On it..." in l]
+        assert not frames, f"spinner frames leaked into the buffer: {frames[:3]}"
+        assert ui._screen_partial == "\u280b On it...", repr(ui._screen_partial)
+    finally:
+        ui._resource_ticker_stop_now()
+
+
+def test_tick_wraps_and_trims_to_screen_height():
+    """A transcript wider/taller than the terminal is wrapped and trimmed."""
+    import pyte
+
+    ui, master, old_stdout = _pty_ui()
+    try:
+        ui._TICKER_INTERVAL_S = 0.3
+        ui._resource_ticker_start()
+        # One very long line plus enough short lines to overflow 24 rows.
+        ui.console.print("W" * 300)
+        for i in range(30):
+            ui.console.print(f"t{i}")
+        time.sleep(0.7)
+        ui._resource_ticker_stop_now()
+
+        screen = pyte.Screen(80, 24)
+        stream = pyte.ByteStream(screen)
+        ui._reader_stop.set()
+        time.sleep(0.1)
+        with ui._reader_lock:
+            out = bytes(ui._reader_buf)
+        # A stop can slice a tick in two -- the reader may catch a full
+        # clear without its repaint.  Replay only through the last
+        # complete tick: everything before the final full-screen clear.
+        cut = out.rfind(b"\x1b[H\x1b[2J")
+        if cut > 0:
+            out = out[:cut]
+        stream.feed(out)
+        rows = [screen.display[i] for i in range(len(screen.display))]
+        visible = "\n".join(rows)
+        assert "sys " in rows[-1], f"usage line not pinned: {rows[-1]!r}"
+        # The long line was wrapped into bounded rows: no row exceeds the
+        # 80-column screen, and the latest short line made it on.
+        assert all(len(r) <= 80 for r in rows)
+        assert "t29" in visible, f"latest short line missing:\n{visible}"
+    finally:
+        ui._resource_ticker_stop_now()
+        ui._reader_stop.set()
+        ui._resource_monitor.stop()
+        sys.stdout = old_stdout
