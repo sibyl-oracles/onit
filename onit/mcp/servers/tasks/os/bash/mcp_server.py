@@ -122,6 +122,11 @@ DEFAULT_TIMEOUT = 300
 # output behind a handle, and the head is what the model reads first.
 MAX_OUTPUT_SIZE = 32000
 
+# Thread/GPU caps and child-process nice for every spawned process — see
+# resource_guard. Applied in _get_sandbox_env (env) and _exec_shell /
+# _exec_shell_streaming / serve (nice via preexec_fn).
+from onit.mcp.servers.tasks.resource_guard import apply_resource_env, nice_preexec  # noqa: E402
+
 # Data path for file creation (set via options['data_path'] in run())
 # All file writes are confined to this directory. Never use home folder.
 DATA_PATH = os.path.join(tempfile.gettempdir(), "onit", "data")
@@ -449,10 +454,14 @@ def _get_sandbox_env(base: str | None = None) -> dict:
     HF_HOME, MPLCONFIGDIR, XDG_*, …) and the container itself is the boundary,
     so the allowlist-style stripping that makes sense on the host is just an
     obstacle here.
+
+    Every env built here carries the resource_guard thread/GPU caps, so any
+    numpy/torch import inside a spawned script stays within its thread and
+    GPU budget instead of claiming the whole host.
     """
     global _SANDBOX_ENV
     if _SANDBOX_ENV is not None:
-        return _apply_session_env(dict(_SANDBOX_ENV), base)
+        return _apply_session_env(apply_resource_env(dict(_SANDBOX_ENV)), base)
 
     abs_data = os.path.realpath(os.path.expanduser(DATA_PATH))
     tmp_dir = os.path.join(abs_data, "tmp")
@@ -478,7 +487,7 @@ def _get_sandbox_env(base: str | None = None) -> dict:
             env["PATH"] = target_env_bin + os.pathsep + env.get("PATH", "")
         _inject_github_credentials(env, tmp_dir)
         _SANDBOX_ENV = env
-        return _apply_session_env(dict(env), base)
+        return _apply_session_env(apply_resource_env(dict(env)), base)
 
     env = {
         "TERM": "dumb",
@@ -557,7 +566,7 @@ def _get_sandbox_env(base: str | None = None) -> dict:
 
     _inject_github_credentials(env, tmp_dir)
     _SANDBOX_ENV = env
-    return _apply_session_env(dict(env), base)
+    return _apply_session_env(apply_resource_env(dict(env)), base)
 
 
 def _apply_session_env(env: dict, base: str | None) -> dict:
@@ -780,7 +789,10 @@ _HEREDOC_RE = re.compile(r"""<<-?\s*['"]?(\w+)['"]?\n(?:[^\n]*\n)*?\1\b""")
 def _exec_shell(
     command: str, cwd: str, timeout: int, base: str | None = None
 ) -> subprocess.CompletedProcess:
-    """Run a command in a sandboxed shell, routing through Git Bash on Windows."""
+    """Run a command in a sandboxed shell, routing through Git Bash on Windows.
+
+    On POSIX the child is reniced (+10) so a CPU-heavy job cannot starve the
+    host; thread/GPU caps ride in via the sandbox env."""
     if IS_WINDOWS and _BASH_EXE:
         return subprocess.run(
             [_BASH_EXE, "-c", command],
@@ -798,6 +810,7 @@ def _exec_shell(
         cwd=cwd,
         timeout=timeout,
         env=_get_sandbox_env(base),
+        preexec_fn=nice_preexec() if not IS_WINDOWS else None,
     )
 
 
@@ -840,6 +853,7 @@ async def _exec_shell_streaming(
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,
             env=env,
+            preexec_fn=nice_preexec(),  # renice child; POSIX only (None on win)
         )
 
     stdout_lines = []
@@ -2549,6 +2563,11 @@ def serve(
                     stdout=out,
                     stderr=err_f,
                     start_new_session=True,  # detach from MCP server session
+                    # serve keeps the full parent env (it runs servers that
+                    # may need credentials the sandbox strips) — only the
+                    # resource_guard thread/GPU caps are added.
+                    env=apply_resource_env(dict(os.environ)),
+                    preexec_fn=nice_preexec(),  # renice; detached work must not starve the host
                 )
 
             # Brief pause to catch immediate startup failures
