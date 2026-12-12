@@ -39,7 +39,9 @@ import time
 
 try:
     import psutil
-except ImportError:  # pragma: no cover - psutil is a hard dep of onit, but the footer must not assume
+except (
+    ImportError
+):  # pragma: no cover - psutil is a hard dep of onit, but the footer must not assume
     psutil = None
 
 # Sample cadence.  Two seconds: fast enough that a footer reflects the turn
@@ -116,7 +118,9 @@ def _sample_gpu(sample: ResourceSample) -> None:
     try:
         sweep = subprocess.run(
             [_NVIDIA_SMI, f"--query-gpu={_NVIDIA_QUERY}", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         ).stdout.strip()
         if not sweep:
             return
@@ -131,8 +135,14 @@ def _sample_gpu(sample: ResourceSample) -> None:
         ours: "dict[str, None]" = {}
         mine = _pids()
         apps = subprocess.run(
-            [_NVIDIA_SMI, f"--query-compute-apps={_NVIDIA_APPS_QUERY}", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5,
+            [
+                _NVIDIA_SMI,
+                f"--query-compute-apps={_NVIDIA_APPS_QUERY}",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
         if apps.returncode == 0 and apps.stdout.strip():
             for line in apps.stdout.strip().splitlines():
@@ -178,7 +188,8 @@ class ResourceMonitor:
     def start(self) -> "ResourceMonitor":
         if self._thread is None and psutil is not None:
             self._thread = threading.Thread(
-                target=self._loop, name="onit-resource-monitor", daemon=True)
+                target=self._loop, name="onit-resource-monitor", daemon=True
+            )
             self._thread.start()
         return self
 
