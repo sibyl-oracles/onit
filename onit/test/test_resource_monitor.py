@@ -64,8 +64,7 @@ def test_format_partial_gpu_fields_do_not_crash():
 
 def test_format_lists_every_gpu_onit_uses():
     s = ResourceSample()
-    s.gpus = [GpuSample(2, "A", 70.0, 1024.0, 40960.0),
-              GpuSample(5, "B", 15.0, 300.0, 40960.0)]
+    s.gpus = [GpuSample(2, "A", 70.0, 1024.0, 40960.0), GpuSample(5, "B", 15.0, 300.0, 40960.0)]
     line = format_resource_line(s)
     assert "GPU2 70% 1.0/40.0 GB" in line
     assert "GPU5 15% 0.3/40.0 GB" in line
@@ -220,17 +219,22 @@ def test_ticker_stop_restores_full_scroll_region():
 def _mock_nvidia(monkeypatch, sweep, apps):
     """Patch shutil.which + subprocess.run so _sample_gpu sees fake GPUs."""
     import onit.lib.resource_monitor as rm
+
     monkeypatch.setattr(rm, "_NVIDIA_SMI", "/fake/nvidia-smi")
 
     def run(argv, **kw):
         class R:
             returncode = 0
             stdout = apps if "compute-apps" in " ".join(argv) else sweep
+
         return R()
+
     monkeypatch.setattr(rm.subprocess, "run", run)
 
 
-SWEEP = "0,UUID-A,GPU-A,90,30000,40000\n2,UUID-B,GPU-B,75,10000,40000\n3,UUID-C,GPU-C,10,500,40000\n"
+SWEEP = (
+    "0,UUID-A,GPU-A,90,30000,40000\n2,UUID-B,GPU-B,75,10000,40000\n3,UUID-C,GPU-C,10,500,40000\n"
+)
 
 
 def test_sample_keeps_only_gpus_onit_uses(monkeypatch):
@@ -252,8 +256,14 @@ def test_sample_falls_back_to_busy_gpus_without_apps(monkeypatch):
 
 def test_sample_empty_when_idle_and_no_apps(monkeypatch):
     """Idle host and no process attribution: drop the GPU segment."""
-    idle = SWEEP.replace("90", "0").replace("75", "0").replace("10", "0") \
-                .replace("30000", "0").replace("10000", "0").replace("500", "0")
+    idle = (
+        SWEEP.replace("90", "0")
+        .replace("75", "0")
+        .replace("10", "0")
+        .replace("30000", "0")
+        .replace("10000", "0")
+        .replace("500", "0")
+    )
     _mock_nvidia(monkeypatch, idle, "")
     s = ResourceSample()
     rm._sample_gpu(s)
@@ -269,6 +279,7 @@ def test_sample_empty_when_idle_and_no_apps(monkeypatch):
 
 def _drain_pty(master, timeout=0.2):
     import os, select as _sel
+
     out = b""
     while _sel.select([master], [], [], timeout)[0]:
         out += os.read(master, 65536)
@@ -288,6 +299,7 @@ def _pty_ui(interval=0.2):
 
     master, slave = pty.openpty()
     import fcntl, struct, termios
+
     # A bare pty reports 0x0 and the harness's own TERM=dumb makes Rich fall
     # back to a hard-coded 80x25, so the ticker paints a bottom row the
     # 24-row pyte replay never sees.  Size the pty (macOS: the ioctl must

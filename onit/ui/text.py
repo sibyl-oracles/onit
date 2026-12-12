@@ -966,9 +966,7 @@ class ChatUI:
             # only what follows the last one.
             head, sep, text = text.rpartition("\r")
             if sep and "\n" in head:
-                self._screen_lines.extend(
-                    line for line in head.split("\n")[:-1] if line
-                )
+                self._screen_lines.extend(line for line in head.split("\n")[:-1] if line)
             elif sep:
                 text = text or ""
                 if not text:
@@ -1058,10 +1056,9 @@ class ChatUI:
             self._screen_partial = ""
         with self._stdout_lock:
             sys.stdout.write("\x1b[H\x1b[2J")  # wipe the live screen
-            sys.stdout.write("\x1b[r")     # restore full-screen scrolling
+            sys.stdout.write("\x1b[r")  # restore full-screen scrolling
             sys.stdout.flush()
         self._resource_region_h = 0
-
 
     # ── Context usage display ──────────────────────────────────────
 
