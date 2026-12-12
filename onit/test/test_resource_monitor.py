@@ -502,3 +502,83 @@ def test_tick_wraps_and_trims_to_screen_height():
         ui._reader_stop.set()
         ui._resource_monitor.stop()
         sys.stdout = old_stdout
+
+
+def test_footer_rule_starts_on_its_own_line_in_buffer():
+    """stream_end's delimiter is not glued onto the answer's last line.
+
+    The streamed token fragment sits parked in _screen_partial when the
+    stream closes; the final newline (now _raw_write, not print(), which
+    bypassed capture) must close that partial BEFORE the footer rule is
+    captured, or the repaint renders the delimiter at the end of the
+    text instead of starting its own line.
+    """
+    from onit.ui.text import ChatUI
+
+    ui = ChatUI()
+    if not ui._resource_ticker_supported():
+        ui._screen_capture_on = True
+    else:
+        ui._resource_ticker_start()
+    try:
+        ui.stream_start()
+        ui.stream_token("The answer, streamed in tokens")
+        ui.stream_end()
+        lines = [l for l in ui._screen_lines if "└" in l]
+        assert lines, "footer rule never reached the capture buffer"
+        # The delimiter opens its line; nothing precedes it.
+        assert lines[0].startswith("└"), f"glued line: {lines[0]!r}"
+        # The answer's text is intact, not concatenated with the rule.
+        answer_rows = [l for l in ui._screen_lines if "streamed in tokens" in l]
+        assert answer_rows and "└" not in answer_rows[0]
+    finally:
+        ui._resource_ticker_stop_now()
+
+
+def test_stream_cursor_block_is_not_captured():
+    """The blinking cursor's block character is terminal chrome, not text.
+
+    Captured, it parked in the partial after the terminal erased it and
+    the next line's capture was prepended to it: "…text█└────".
+    """
+    from onit.ui.text import ChatUI
+
+    ui = ChatUI()
+    if not ui._resource_ticker_supported():
+        ui._screen_capture_on = True
+    else:
+        ui._resource_ticker_start()
+    try:
+        ui.stream_start()
+        ui.stream_token("streamed answer")
+        ui.stream_end()
+        assert ui._screen_partial == "", f"stuck partial: {ui._screen_partial!r}"
+        assert not any("█" in l for l in ui._screen_lines), (
+            "cursor block leaked into the capture buffer"
+        )
+        footer = [l for l in ui._screen_lines if "└" in l]
+        assert footer and footer[0].startswith("└"), f"glued line: {footer[0]!r}"
+    finally:
+        ui._resource_ticker_stop_now()
+
+
+def test_think_block_footer_starts_its_own_line():
+    """The think block's delimiter rule is not glued to the last think token."""
+    from onit.ui.text import ChatUI
+
+    ui = ChatUI()
+    if not ui._resource_ticker_supported():
+        ui._screen_capture_on = True
+    else:
+        ui._resource_ticker_start()
+    try:
+        ui.stream_start()
+        for tok in ["thinking", " out", " loud"]:
+            ui.stream_think_token(tok)
+        ui.stream_think_end()
+        footer = [l for l in ui._screen_lines if "└" in l]
+        assert footer and footer[0].startswith("└"), f"glued line: {footer[0]!r}"
+        thought = [l for l in ui._screen_lines if "out loud" in l]
+        assert thought and "└" not in thought[0]
+    finally:
+        ui._resource_ticker_stop_now()
