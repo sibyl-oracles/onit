@@ -862,17 +862,22 @@ class ChatUI:
         """Public API: stop the animated thinking spinner."""
         self._stop_thinking_spinner()
 
-    def _raw_write(self, s: str) -> None:
+    def _raw_write(self, s: str, capture: bool = True) -> None:
         """Write raw text to stdout under the ticker's lock and stamp it.
 
         Streaming tokens, the blinking cursor, and the spinner write to
         stdout directly; routing them through here means a bottom-row
         usage repaint can never interleave with a partial write, and the
         ticker's quiet period sees them just as it sees Console output.
+
+        ``capture=False`` excludes the write from the live-screen buffer:
+        the cursor's block character and erase sequence are terminal
+        chrome, not transcript, and capturing them would leave a stray
+        ``█`` glued to the streamed line's tail in every repaint.
         """
         with self._stdout_lock:
             self._last_ui_write = time.monotonic()
-            if self._screen_capture_on and s and "\b" not in s:
+            if capture and self._screen_capture_on and s and "\b" not in s:
                 self._screen_note(s)
             sys.stdout.write(s)
             sys.stdout.flush()
@@ -1553,7 +1558,13 @@ class ChatUI:
     def _show_stream_cursor(self) -> None:
         """Hide terminal cursor and show a blinking white block."""
         if not self._stream_cursor_shown:
-            self._raw_write("\033[?25l\033[5m\u2588\033[0m")  # hide cursor, blink block
+            # capture=False: the block is cursor chrome.  Captured, it would
+            # sit parked in the screen buffer's partial line after the
+            # terminal erases it, and the footer rule below would then be
+            # prepended onto it -- "…text█└────" in every repaint.
+            self._raw_write(
+                "\033[?25l\033[5m\u2588\033[0m", capture=False
+            )  # hide cursor, blink block
             self._stream_cursor_shown = True
 
     def _erase_stream_cursor(self) -> None:
@@ -1619,8 +1630,10 @@ class ChatUI:
             self._erase_streamed_block(lines_up)
         else:
             # Too tall to retract safely: keep the block but mark it as
-            # superseded so it still reads as a step.
-            print()
+            # superseded so it still reads as a step.  _raw_write, not
+            # print(): the captured buffer must see the newline or the
+            # step marker below is glued onto the block's last line.
+            self._raw_write("\n")
         line = f"  · [{self.format_timestamp()}]"
         if summary:
             line += f" {summary}"
@@ -1770,7 +1783,10 @@ class ChatUI:
     def stream_think_end(self) -> None:
         """Close the thinking block if it is open."""
         if self._stream_think_started:
-            print()  # newline after last think token
+            # _raw_write, not print(): the captured buffer must see this
+            # newline, or the footer rule printed next is prepended onto
+            # the last think token's parked fragment (see stream_end).
+            self._raw_write("\n")  # newline after last think token
             self.console.print("└" + "─" * 40, style="bright_white")
             self._stream_think_started = False
 
@@ -1991,7 +2007,14 @@ class ChatUI:
             return
         # Discard trailing whitespace — just emit a single newline before the footer
         self._trail_buf = ""
-        print()  # final newline after the last token
+        # Final newline after the last token.  print() would bypass the
+        # capture choke point: the token stream's trailing fragment would
+        # stay parked in _screen_partial, and the footer printed next would
+        # be prepended onto it -- "…text└────" on one buffer line in every
+        # repaint, the delimiter at the end of the text instead of starting
+        # its own line.  _screen_note is the newline that closes the
+        # partial, and the capture buffer now reads like the screen does.
+        self._raw_write("\n")
         footer = "└" + "─" * 40
         # tok/s comes from the provider's own token accounting, so it counts
         # the reasoning printed in the think block above and the tool-call
