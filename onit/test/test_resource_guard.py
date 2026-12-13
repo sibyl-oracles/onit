@@ -1,6 +1,7 @@
 """Tests for the resource_guard module and its wiring into spawn paths."""
 
 import os
+import subprocess
 import sys
 
 import pytest
@@ -55,13 +56,17 @@ class TestNice:
     def test_preexec_renices_child(self):
         import subprocess
 
+        inherited = subprocess.run(
+            [sys.executable, "-c", "import os; print(os.nice(0))"], capture_output=True, text=True
+        ).stdout.strip()
         out = subprocess.run(
             [sys.executable, "-c", "import os; print(os.nice(0))"],
             preexec_fn=rg.nice_preexec(),
             capture_output=True,
             text=True,
         )
-        assert out.stdout.strip() == "10"
+        # Darwin adds 9 when already reniced; Linux adds exactly 10.
+        assert int(out.stdout.strip()) >= int(inherited) + 9
 
     def test_preexec_none_on_windows(self, monkeypatch):
         monkeypatch.setattr(rg.sys, "platform", "win32")
@@ -70,6 +75,114 @@ class TestNice:
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
     def test_nice_prefix(self):
         assert rg.nice_prefix("find .").startswith("nice -n 10 ")
+
+
+class TestIonice:
+    def test_default_class_on_linux(self, monkeypatch):
+        monkeypatch.delenv("ONIT_IONICE", raising=False)
+        expected = 3 if sys.platform.startswith("linux") else 0
+        assert rg._read_ionice_class() == expected
+
+    def test_best_effort_env(self, monkeypatch):
+        monkeypatch.setenv("ONIT_IONICE", "best-effort")
+        assert rg._read_ionice_class() == 2
+
+    def test_off_env_disables(self, monkeypatch):
+        monkeypatch.setenv("ONIT_IONICE", "off")
+        assert rg._read_ionice_class() == 0
+
+    def test_numeric_env(self, monkeypatch):
+        monkeypatch.setenv("ONIT_IONICE", "2")
+        assert rg._read_ionice_class() == 2
+
+    def test_bad_env_falls_back_to_platform_default(self, monkeypatch):
+        monkeypatch.setenv("ONIT_IONICE", "banana")
+        expected = 3 if sys.platform.startswith("linux") else 0
+        assert rg._read_ionice_class() == expected
+
+    def test_numeric_out_of_range_falls_back(self, monkeypatch):
+        monkeypatch.setenv("ONIT_IONICE", "9")
+        expected = 3 if sys.platform.startswith("linux") else 0
+        assert rg._read_ionice_class() == expected
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+    def test_prefix_carries_ionice_on_linux(self, monkeypatch):
+        monkeypatch.setattr(rg, "IONICE_CLASS", 3)
+        cmd = rg.nice_prefix("find .")
+        assert cmd == "nice -n 10 ionice -c3 find ."
+
+    def test_prefix_omits_ionice_when_disabled(self, monkeypatch):
+        monkeypatch.setattr(rg, "IONICE_CLASS", 0)
+        assert rg.nice_prefix("find .") == "nice -n 10 find ."
+
+    def test_prefix_omits_ionice_on_windows(self, monkeypatch):
+        monkeypatch.setattr(rg.sys, "platform", "win32")
+        assert rg.nice_prefix("find .") == "find ."
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+    def test_preexec_ionice_failure_is_swallowed(self):
+        """A kernel without ioprio support must not break the spawn.
+
+        Runs in a subprocess: calling the preexec in-process would renice
+        the pytest process itself and poison every later nice assertion.
+        The child sets IONICE_CLASS=3 and makes _ioprio_set_self raise
+        (as on an ioprio-less kernel), then applies the real preexec —
+        the renice must still land and the ionice failure be swallowed.
+        """
+        import subprocess
+        import textwrap
+
+        child = textwrap.dedent(
+            """
+            import os, sys
+            from onit.mcp.servers.tasks import resource_guard as rg
+            rg.IONICE_CLASS = 3
+            def boom(cls, libc=None):
+                raise OSError(38, "Function not implemented")
+            rg._ioprio_set_self = boom
+            rg.nice_preexec()()
+            print(os.nice(0))
+            """
+        )
+        inherited = subprocess.run(
+            [sys.executable, "-c", "import os; print(os.nice(0))"], capture_output=True, text=True
+        ).stdout.strip()
+        out = subprocess.run(
+            [sys.executable, "-c", child],
+            capture_output=True,
+            text=True,
+        )
+        assert out.returncode == 0, out.stderr
+        # Darwin adds 9 when already reniced; Linux adds exactly 10.
+        assert int(out.stdout.strip()) >= int(inherited) + 9
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux syscall")
+    def test_ioprio_set_self_arg_packing(self):
+        """The syscall gets (nr, who=1, 0, class<<13|prio) — class 3 -> 0x6000."""
+        captured = {{}}
+
+        class FakeLibc:
+            def syscall(self, *args):
+                captured.update(zip(("nr", "which", "who", "arg"), args))
+                return 0
+
+        rg._ioprio_set_self(3, libc=FakeLibc())
+        assert captured["which"] == 1  # IOPRIO_WHO_PROCESS
+        assert captured["who"] == 0
+        assert captured["arg"] == 3 << 13
+
+    def test_unknown_arch_raises_before_syscall(self, monkeypatch):
+        import types
+
+        fake_uname = types.SimpleNamespace(machine="sparc64")
+        monkeypatch.setattr(rg.os, "uname", lambda: fake_uname)
+        try:
+            rg._ioprio_set_self(3)
+        except OSError as e:
+            assert "sparc64" in str(e)
+        else:
+            if sys.platform.startswith("linux"):
+                raise AssertionError("expected OSError for unknown arch")
 
 
 class TestConfig:
@@ -105,5 +218,9 @@ class TestSandboxWiring:
         m._SANDBOX_ENV = None
         if m.IS_WINDOWS:
             pytest.skip("POSIX only")
+        inherited = subprocess.run(
+            [sys.executable, "-c", "import os; print(os.nice(0))"], capture_output=True, text=True
+        ).stdout.strip()
         r = m._exec_shell('python -c "import os; print(os.nice(0))"', cwd=".", timeout=60)
-        assert r.stdout.strip() == "10"
+        # Darwin adds 9 when already reniced; Linux adds exactly 10.
+        assert int(r.stdout.strip()) >= int(inherited) + 9
