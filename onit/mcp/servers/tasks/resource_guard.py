@@ -188,9 +188,9 @@ def _ioprio_set_self(ionice_class: int, libc=None) -> None:
     nr = _IOPRIO_SYSCALL_NR.get(os.uname().machine)
     if nr is None:
         raise OSError(f"no ioprio syscall number for {os.uname().machine}")
-    if libc is None:
-        import ctypes
+    import ctypes
 
+    if libc is None:
         libc = ctypes.CDLL(None, use_errno=True)
     prio = _IONICE_BE_PRIORITY if ionice_class == 2 else 0
     arg = (ionice_class << 13) | prio

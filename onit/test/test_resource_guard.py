@@ -159,7 +159,7 @@ class TestIonice:
     @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux syscall")
     def test_ioprio_set_self_arg_packing(self):
         """The syscall gets (nr, who=1, 0, class<<13|prio) — class 3 -> 0x6000."""
-        captured = {{}}
+        captured = {}
 
         class FakeLibc:
             def syscall(self, *args):
@@ -167,9 +167,11 @@ class TestIonice:
                 return 0
 
         rg._ioprio_set_self(3, libc=FakeLibc())
-        assert captured["which"] == 1  # IOPRIO_WHO_PROCESS
-        assert captured["who"] == 0
-        assert captured["arg"] == 3 << 13
+        # Production code packs the syscall with ctypes objects; unwrap .value.
+        val = lambda x: x.value if hasattr(x, "value") else x
+        assert val(captured["which"]) == 1  # IOPRIO_WHO_PROCESS
+        assert val(captured["who"]) == 0
+        assert val(captured["arg"]) == 3 << 13
 
     def test_unknown_arch_raises_before_syscall(self, monkeypatch):
         import types
