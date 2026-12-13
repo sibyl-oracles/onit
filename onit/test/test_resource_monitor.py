@@ -19,6 +19,7 @@ Tests for the TUI resource-monitor footer (onit/lib/resource_monitor.py).
 import os
 import sys
 import time
+import types
 
 
 import onit.lib.resource_monitor as rm
@@ -582,3 +583,110 @@ def test_think_block_footer_starts_its_own_line():
         assert thought and "└" not in thought[0]
     finally:
         ui._resource_ticker_stop_now()
+
+
+# ---------------------------------------------------------------- disk segment
+
+
+def test_disk_segment_in_capacity_and_free_space():
+    s = ResourceSample()
+    s.disk_used_pct = 73.0
+    s.disk_free_gb = 41.7
+    line = format_resource_line(s)
+    assert "disk 73%" in line
+    assert "42 GB free" in line
+
+
+def test_disk_segment_warns_at_90_percent():
+    s = ResourceSample()
+    s.disk_used_pct = 91.0
+    s.disk_free_gb = 4.2
+    line = format_resource_line(s)
+    assert "disk 91%!" in line
+
+
+def test_disk_segment_shows_smoothed_throughput_when_present():
+    s = ResourceSample()
+    s.disk_used_pct = 50.0
+    s.disk_free_gb = 100.0
+    s.disk_write_mbs = 12.4
+    s.disk_read_mbs = 3.6
+    line = format_resource_line(s)
+    assert "w12 MB/s" in line
+    assert "r4 MB/s" in line
+
+
+def test_disk_segment_absent_fields_are_dropped():
+    """Only capacity known: no throughput text, no blanks."""
+    s = ResourceSample()
+    s.disk_used_pct = 60.0
+    line = format_resource_line(s)
+    assert line == "⚡ disk 60%"
+
+
+def test_disk_sampling_fills_capacity_on_this_host():
+    """Live _sample_disk on a machine that has /: capacity fields populate."""
+    s = ResourceSample()
+    rm._sample_disk(s)
+    assert s.disk_used_pct is not None and 0.0 <= s.disk_used_pct <= 100.0
+    assert s.disk_free_gb is not None and s.disk_free_gb >= 0.0
+    line = format_resource_line(s)
+    assert "disk" in line
+
+
+def test_disk_sampling_survives_missing_counters():
+    """disk_io_counters() returning None (container) must not crash or lie."""
+    s = ResourceSample()
+    orig = rm.psutil.disk_io_counters
+    rm.psutil.disk_io_counters = lambda *a, **k: None
+    try:
+        rm._sample_disk(s)  # must not raise
+        assert s.disk_used_pct is not None  # capacity still measured
+        assert s.disk_read_mbs is None and s.disk_write_mbs is None
+    finally:
+        rm.psutil.disk_io_counters = orig
+
+
+def test_disk_throughput_smoothed_over_window():
+    """A one-tick burst must not hit the footer; sustained traffic must.
+
+    Feed synthetic io counters: 0, then a burst, then sustained, then idle.
+    """
+    s = ResourceSample()
+    rm._disk_prev_io = None
+    rm._disk_rate_hist = []
+
+    class FakeIO:
+        def __init__(self, r, w):
+            self.read_bytes = r
+            self.write_bytes = w
+
+    orig = rm.psutil.disk_io_counters
+    orig_time = rm.time
+    # Cumulative counters (what disk_io_counters reports), sampled on a
+    # fixed 2 s cadence: 600 MB over 2 s = 300 MB/s, then sustained
+    # 1200 MB per 2 s = 600 MB/s.
+    reads = [0, 600 * 1024**2, 1800 * 1024**2, 3000 * 1024**2]
+    it = iter(reads)
+    tick_ts = [0.0, 2.0, 4.0, 6.0]  # fixed 2 s cadence, like the real sampler
+    ts_it = iter(tick_ts)
+    fake_time = types.SimpleNamespace(time=lambda: next(ts_it))
+    rm.psutil.disk_io_counters = lambda *a, **k: FakeIO(next(it), 0)
+    rm.time = fake_time
+    try:
+        lines = []
+        for _ in range(4):
+            rm._sample_disk(s)
+            if s.disk_read_mbs is not None:
+                lines.append(round(s.disk_read_mbs))
+    finally:
+        rm.psutil.disk_io_counters = orig
+        rm.time = orig_time
+        rm._disk_prev_io = None
+        rm._disk_rate_hist = []
+    # 300 MB/s burst then sustained 600 MB/s: smoothing ramps, never flaps.
+    # Tick 1 only primes the baseline (no rate yet), so lines starts at the
+    # burst.
+    assert lines[0] == 300
+    assert lines[1] == 450  # (300+600)/2
+    assert lines[2] == 500  # window now [300,600,600]; converges to 600 next tick
