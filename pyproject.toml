@@ -40,6 +40,12 @@ dependencies = [
     "urllib3",
     "PyMuPDF",
     "keyring",
+    # The resource-monitor footer samples CPU/memory/disk through psutil.
+    # Never a direct dependency in the manifest, it reached CI only via a
+    # PyMuPDF 2.x transitive import -- so the 3.10 job, which resolves
+    # PyMuPDF 1.x (no psutil), silently lost every footer reading.  Hard
+    # deps belong here, not in whatever else happens to drag them in.
+    "psutil",
 ]
 
 [project.optional-dependencies]
