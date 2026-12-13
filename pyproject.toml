@@ -68,6 +68,7 @@ test = [
     "pytest",
     "pytest-asyncio",
     "pytest-cov",
+    "pyte",
 ]
 # `onit --resume` shipped a NameError: `_dispatch_mode` read a bare global
 # `OnIt`, and a module __getattr__ does not serve a global lookup.  The suite
