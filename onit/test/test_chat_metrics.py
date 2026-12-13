@@ -747,7 +747,30 @@ class TestParallelToolCalls:
             _mock_tool_call("read_file", '{"path": "/a"}', "c1"),
             _mock_tool_call("read_file", '{"path": "/b"}', "c2"),
         ]
-        registry = self._registry({"read_file"}, delay=0.05)
+        # Each handler records when it started and when it finished; the test
+        # then asserts the two calls actually overlapped in time. That is a
+        # semantic check of concurrency, immune to slow CI runners — unlike a
+        # tight wall-clock bound (a 0.12s assertion flaked at 0.128s).
+        # A loose ceiling (2s) still catches a regression to fully serial
+        # execution of genuinely slow calls.
+        spans: dict[str, tuple[float | None, float | None]] = {
+            "/a": (None, None),
+            "/b": (None, None),
+        }
+
+        async def _handler(log_handler=None, path=None, **kwargs):
+            spans[path] = (time.monotonic(), None)
+            await asyncio.sleep(0.05)
+            start, _ = spans[path]
+            spans[path] = (start, time.monotonic())
+            return f"result of {path}"
+
+        reg = MagicMock()
+        reg.tools = {"read_file"}
+        reg.tool_accepts_param.return_value = False
+        reg.__getitem__ = lambda _self, key: _handler
+        registry = reg
+
         messages: list = []
 
         started = time.monotonic()
@@ -767,8 +790,18 @@ class TestParallelToolCalls:
         elapsed = time.monotonic() - started
 
         assert bail is None
-        # Serial would be ~0.10s; concurrent is ~0.05s.
-        assert elapsed < 0.12
+        a_start, a_end = spans["/a"]
+        b_start, b_end = spans["/b"]
+        assert a_start is not None and a_end is not None
+        assert b_start is not None and b_end is not None
+        # The two calls overlapped: one had not finished when the other began.
+        assert max(a_start, b_start) < min(a_end, b_end), (
+            f"calls did not overlap: a=({a_start}, {a_end}), b=({b_start}, {b_end})"
+        )
+        # Loose ceiling: a serial regression with two 50ms calls would take
+        # ~100ms of pure sleep plus overhead; even a heavily loaded runner
+        # stays far below 2s unless execution became serial AND slow.
+        assert elapsed < 2.0, f"batch took {elapsed:.3f}s — possible serialization"
         tool_msgs = [m for m in messages if m.get("role") == "tool"]
         assert [m["tool_call_id"] for m in tool_msgs] == ["c1", "c2"]
 
