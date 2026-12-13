@@ -79,7 +79,17 @@ class ResourceSample:
     first GPU on the host.
     """
 
-    __slots__ = ("ts", "cpu_sys_pct", "proc_cpu_pct", "proc_mem_mb", "gpus")
+    __slots__ = (
+        "ts",
+        "cpu_sys_pct",
+        "proc_cpu_pct",
+        "proc_mem_mb",
+        "gpus",
+        "disk_used_pct",
+        "disk_free_gb",
+        "disk_read_mbs",
+        "disk_write_mbs",
+    )
 
     def __init__(self):
         self.ts = 0.0
@@ -87,6 +97,10 @@ class ResourceSample:
         self.proc_cpu_pct: "float | None" = None
         self.proc_mem_mb: "float | None" = None
         self.gpus: "list[GpuSample]" = []
+        self.disk_used_pct: "float | None" = None
+        self.disk_free_gb: "float | None" = None
+        self.disk_read_mbs: "float | None" = None
+        self.disk_write_mbs: "float | None" = None
 
 
 def _pids() -> set:
@@ -174,6 +188,57 @@ def _sample_gpu(sample: ResourceSample) -> None:
         pass
 
 
+# Disk sampling state, shared across ticks.  Throughput is a rate, so it
+# needs the previous tick's counters; capacity needs no history.  The
+# smoothing window matters: page-cache flushes make one-tick deltas spike
+# wildly, and a footer that flaps between 0 and 900 MB/s is noise, not
+# signal.  A 3-tick window (~6 s at the default cadence) shows sustained
+# traffic -- the runaway-checkpoint case -- while hiding the flurries.
+_DISK_SMOOTH_N = 3
+_disk_prev_io: "list | None" = None  # (read_bytes, write_bytes, ts) at last tick
+_disk_rate_hist: "list" = []  # [(read_mbs, write_mbs)] last _DISK_SMOOTH_N ticks
+
+
+def _sample_disk(sample: ResourceSample) -> None:
+    """Fill the disk fields: capacity of the fs onit runs on, plus smoothed
+    whole-host read/write throughput.
+
+    Capacity is the actionable signal -- a full disk kills the serving
+    processes and the session store, which is the failure mode this footer
+    exists to expose.  Throughput is smoothed (see ``_DISK_SMOOTH_N``) and
+    dropped entirely when the platform gives no counters (some containers,
+    network mounts), because a misleading 0 MB/s is worse than absence.
+    """
+    global _disk_prev_io, _disk_rate_hist
+    if psutil is None:
+        return
+    try:
+        u = psutil.disk_usage(os.path.abspath(os.sep))
+        sample.disk_used_pct = u.percent
+        sample.disk_free_gb = u.free / (1024**3)
+    except Exception:
+        pass  # no such mount, container oddity: footer drops the segment
+    try:
+        io = psutil.disk_io_counters()
+        if io is None:
+            return  # counters unavailable on this host; leave rates None
+        now = time.time()
+        if _disk_prev_io is not None:
+            dt = now - _disk_prev_io[2]
+            if dt > 0:
+                r = max(0.0, (io.read_bytes - _disk_prev_io[0]) / dt / (1024**2))
+                w = max(0.0, (io.write_bytes - _disk_prev_io[1]) / dt / (1024**2))
+                _disk_rate_hist.append((r, w))
+                del _disk_rate_hist[:-_DISK_SMOOTH_N]
+                if _disk_rate_hist:
+                    n = len(_disk_rate_hist)
+                    sample.disk_read_mbs = sum(x for x, _ in _disk_rate_hist) / n
+                    sample.disk_write_mbs = sum(x for _, x in _disk_rate_hist) / n
+        _disk_prev_io = (io.read_bytes, io.write_bytes, now)
+    except Exception:
+        pass
+
+
 class ResourceMonitor:
     """Sample system/process/GPU usage on a daemon thread; UI reads snapshots."""
 
@@ -228,6 +293,7 @@ class ResourceMonitor:
             except (psutil.NoSuchProcess, psutil.AccessDenied, Exception):
                 pass
             _sample_gpu(s)
+            _sample_disk(s)
             with self._lock:
                 self._latest = s
 
@@ -238,7 +304,8 @@ class ResourceMonitor:
 
 
 def format_resource_line(sample: ResourceSample) -> str:
-    """One dim footer segment: ``⚡ sys 34% · onit 12% 1.2 GB · GPU0 45% 3.2/8.0 GB``.
+    """One dim footer segment:
+    ``⚡ sys 34% · onit 12% 1.2 GB · disk 73% 12 GB free · GPU0 45% 3.2/8.0 GB``.
 
     The GPU segments cover exactly the devices onit's process tree is using
     (matched through nvidia-smi's compute-app list), so on a multi-GPU host
@@ -254,6 +321,18 @@ def format_resource_line(sample: ResourceSample) -> str:
         cpu = f"{sample.proc_cpu_pct:.0f}%" if sample.proc_cpu_pct is not None else "?"
         mem = f"{sample.proc_mem_mb / 1024:.1f} GB" if sample.proc_mem_mb is not None else ""
         parts.append(f"onit {cpu}{(' ' + mem) if mem else ''}")
+    if sample.disk_used_pct is not None:
+        seg = f"disk {sample.disk_used_pct:.0f}%"
+        # Warn at 90%: a full disk kills serving and the session store.
+        if sample.disk_used_pct >= 90:
+            seg += "!"
+        if sample.disk_free_gb is not None:
+            seg += f" {sample.disk_free_gb:.0f} GB free"
+        if sample.disk_write_mbs is not None:
+            seg += f" w{sample.disk_write_mbs:.0f} MB/s"
+        if sample.disk_read_mbs is not None:
+            seg += f" r{sample.disk_read_mbs:.0f} MB/s"
+        parts.append(seg)
     for g in sample.gpus:
         if g.util_pct is None:
             continue
