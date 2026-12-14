@@ -145,6 +145,45 @@ def _visible_gpu_uuids(by_uuid: dict) -> "list | None":
     return [u for u, v in by_uuid.items() if v[0] < max_gpus]
 
 
+def _env_cvd_uuids(mine: set, by_uuid: dict) -> "list | None":
+    """UUIDs named in CUDA_VISIBLE_DEVICES of onit's own running children.
+
+    When per-pid compute-app attribution fails (container pid namespaces,
+    older drivers), the next-best evidence of *which* device the agent is
+    using is the environment onit itself gave its children: the resource
+    guard injects CUDA_VISIBLE_DEVICES into every spawned process, and an
+    inline ``CUDA_VISIBLE_DEVICES=7 python train.py`` shows up the same
+    way.  Reads /proc/<pid>/environ (psutil exposes it) per tree pid, so
+    no child cooperation is needed.  The UI's own pid is excluded: its
+    environment predates the task (the guard injects the variable only
+    into spawned children), so it would mis-attribute, e.g. a stale
+    ``CUDA_VISIBLE_DEVICES=0`` in the shell hiding a child's GPU7.
+    Returns None when no child carries the variable, leaving later
+    fallbacks to decide.
+    """
+    seen: "list | None" = []
+    for pid in sorted(mine - {os.getpid()}):
+        try:
+            env = psutil.Process(pid).environ()
+        except Exception:
+            continue
+        val = env.get("CUDA_VISIBLE_DEVICES", "").strip()
+        if not val:
+            continue
+        parts = [p.strip() for p in val.split(",") if p.strip()]
+        if not parts:
+            continue
+        if all(p.lstrip("-").isdigit() for p in parts):
+            idxs = {int(p) for p in parts}
+            if -1 in idxs:  # CUDA convention: -1 = no device at all
+                return []
+            seen.extend(u for u, v in by_uuid.items() if v[0] in idxs)
+        else:
+            # UUID/MIG form: match directly against the sweep.
+            seen.extend(u for u in by_uuid if u in parts)
+    return seen or None
+
+
 def _sample_gpu(sample: ResourceSample) -> None:
     """Fill ``sample.gpus`` with the GPUs onit is actually using.
 
@@ -156,10 +195,12 @@ def _sample_gpu(sample: ResourceSample) -> None:
     A GPU enters the footer only when one of onit's own pids shows up on
     it, so on a shared multi-GPU host the line reflects our devices, not
     whichever card nvidia-smi lists first.  If the per-process query comes
-    back empty (older driver, busy GPU) we fall back to any GPU with
-    nonzero utilization within the device set the resource guard allows
-    (CUDA_VISIBLE_DEVICES / ONIT_MAX_GPUS); only if that too fails does the
-    footer drop its GPU segment for a tick.
+    back empty (older driver, busy GPU), the CUDA_VISIBLE_DEVICES carried
+    by onit's own children (guard-injected or set inline) identifies the
+    exact device, e.g. GPU7.  If that too is absent, we fall back to any
+    GPU with nonzero utilization within the device set the resource guard
+    allows (CUDA_VISIBLE_DEVICES / ONIT_MAX_GPUS); only if all of these
+    fail does the footer drop its GPU segment for a tick.
     """
     if not _NVIDIA_SMI:
         return
@@ -203,16 +244,26 @@ def _sample_gpu(sample: ResourceSample) -> None:
                     if pid in mine and f[1] in by_uuid:
                         ours.setdefault(f[1])
         if not ours:
-            # Per-process attribution unavailable: fall back to GPUs that
-            # are visibly busy, narrowed to the devices the resource guard
-            # lets onit's children use (CUDA_VISIBLE_DEVICES or the
-            # ONIT_MAX_GPUS cap), so a shared 8-GPU host shows onit's one
-            # card, not every busy card on the box.  Without a cap the
-            # whole-host fallback stays as before.
-            allowed = _visible_gpu_uuids(by_uuid)
-            for uuid, (idx, name, util, used, total) in by_uuid.items():
-                if (util > 0 or used > 0) and (allowed is None or uuid in allowed):
-                    ours.setdefault(uuid)
+            # Per-process attribution unavailable: try the CUDA_VISIBLE_DEVICES
+            # our own children actually carry (guard-injected or set inline by
+            # the agent) -- this is the exact device the agent asked for, e.g.
+            # GPU7, not the host's first card.  An empty list is real evidence
+            # ("no device"), so only None defers to the fallbacks below.
+            env_uuids = _env_cvd_uuids(mine, by_uuid)
+            if env_uuids is not None:
+                for u in env_uuids:
+                    ours.setdefault(u)
+            if env_uuids is None and not ours:
+                # No attribution of any kind: fall back to GPUs that are
+                # visibly busy, narrowed to the devices the resource guard
+                # lets onit's children use (CUDA_VISIBLE_DEVICES or the
+                # ONIT_MAX_GPUS cap), so a shared 8-GPU host shows onit's one
+                # card, not every busy card on the box.  Without a cap the
+                # whole-host fallback stays as before.
+                allowed = _visible_gpu_uuids(by_uuid)
+                for uuid, (idx, name, util, used, total) in by_uuid.items():
+                    if (util > 0 or used > 0) and (allowed is None or uuid in allowed):
+                        ours.setdefault(uuid)
 
         sample.gpus = [
             GpuSample(idx, name, util, used, total)
