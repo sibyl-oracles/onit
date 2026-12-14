@@ -36,6 +36,7 @@ Requires:
 """
 
 import asyncio
+import atexit
 import base64
 import fnmatch
 import json
@@ -234,15 +235,23 @@ def _session_base(data_path: str | None = None) -> str:
     absent (single-user text UI, direct server use)."""
     abs_data = os.path.realpath(os.path.expanduser(DATA_PATH))
     if not data_path:
+        _KNOWN_SCOPES.add(abs_data)
         return abs_data
     base = os.path.realpath(os.path.expanduser(data_path))
     if _path_restrictions_relaxed():
+        _KNOWN_SCOPES.add(base)
         return base
     if base != abs_data and not base.startswith(abs_data + os.sep):
         raise ValueError(
             f"data_path must be within the server data directory {abs_data}. Got: {base}"
         )
+    _KNOWN_SCOPES.add(base)
     return base
+
+
+# Every jail root this server instance has resolved a tool call for; the
+# atexit hook sweeps each one for serve-launched orphans on shutdown.
+_KNOWN_SCOPES: set[str] = set()
 
 
 def _validate_write_path(file_path: str, base: str | None = None) -> str:
@@ -878,7 +887,15 @@ async def _exec_shell_streaming(
         )
         await proc.wait()
     except asyncio.TimeoutError:
-        proc.kill()
+        # The child is in its own group (preexec_fn), so killing just the
+        # shell would orphan whatever it spawned. Take down the whole group.
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
         try:
             await asyncio.wait_for(proc.wait(), timeout=5)
         except asyncio.TimeoutError:
@@ -2315,6 +2332,46 @@ def _kill_process(pid: int, grace_timeout: float = 3.0) -> None:
             os.kill(pid, signal.SIGKILL)
 
 
+def _cleanup_serve_processes(base: str | None = None) -> int:
+    """Kill every process registered by the serve tool for this scope.
+
+    Called when the agent finishes its work (task completion hook) and when
+    the MCP server itself shuts down, so detached background jobs cannot
+    outlive the session and eat resources doing nothing useful. Returns the
+    number of processes stopped.
+    """
+    stopped = 0
+    try:
+        registry = _load_serve_registry(base)
+    except Exception as e:
+        logger.error(f"Failed to load serve registry for cleanup: {e}")
+        return 0
+    dirty = False
+    for name, entry in list(registry.items()):
+        pid = entry.get("pid")
+        if pid is None:
+            registry.pop(name, None)
+            dirty = True
+            continue
+        if _process_running(pid):
+            try:
+                _kill_process(pid)
+            except Exception as e:
+                logger.error(f"Cleanup: failed to stop '{name}' (pid {pid}): {e}")
+                continue
+            stopped += 1
+        registry.pop(name, None)
+        dirty = True
+    if dirty:
+        try:
+            _save_serve_registry(registry, base)
+        except Exception as e:
+            logger.error(f"Failed to prune serve registry during cleanup: {e}")
+    if stopped:
+        logger.info(f"Cleanup: stopped {stopped} managed process(es) for this scope.")
+    return stopped
+
+
 # =============================================================================
 # TOOL 3b: EDIT FILE (TARGETED STRING REPLACEMENT)
 # =============================================================================
@@ -3159,6 +3216,38 @@ def get_document_context(
 # SERVER ENTRY POINT
 # =============================================================================
 
+# Registry of managed serve processes for atexit cleanup: populated by
+# _register_atexit_cleanup when run() starts, keyed by session base.
+_ATEXIT_REGISTERED = False
+
+
+def _register_atexit_cleanup() -> None:
+    """Ensure serve-launched processes are killed when the server exits.
+
+    The serve tool starts its children detached (start_new_session=True), so
+    they survive the server process by design. When the server goes away
+    normally — the agent finished its task and shut the session down — those
+    orphans must not keep eating CPU/memory. An atexit hook closes that gap
+    for every scope this server instance managed.
+    """
+    global _ATEXIT_REGISTERED
+    if _ATEXIT_REGISTERED:
+        return
+    _ATEXIT_REGISTERED = True
+    atexit.register(_cleanup_all_serve_scopes)
+
+
+def _cleanup_all_serve_scopes() -> None:
+    """Stop managed processes for every scope this server instance served."""
+    try:
+        for base in list(_KNOWN_SCOPES):
+            try:
+                _cleanup_serve_processes(base)
+            except Exception as e:
+                logger.error(f"atexit cleanup failed for scope {base}: {e}")
+    except Exception as e:
+        logger.error(f"atexit cleanup failed: {e}")
+
 
 def run(
     transport: str = "sse",
@@ -3224,6 +3313,10 @@ def run(
 
     # Reset sandbox env cache so it picks up new DATA_PATH/DOCUMENTS_PATH
     _SANDBOX_ENV = None
+
+    # Anything the serve tool launched while we are alive must not outlive
+    # us: register the orphan-sweep hook before the event loop starts.
+    _register_atexit_cleanup()
 
     logger.info(f"Starting Bash MCP Server at {host}:{port}{path}")
     logger.info(f"Data path: {DATA_PATH}")
