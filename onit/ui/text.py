@@ -579,17 +579,21 @@ class ChatUI:
 
         # Live resource line rides under the same rule, refreshed at every
         # render so each agent response carries the newest CPU/GPU reading.
-        res = self._resource_line()
+        res = self._resource_line(max_width=self.console.size.width - 4)
         if res:
             stats = f"{stats} · {res}"
         return [Align.left(Text(stats, style="dim"))]
 
-    def _resource_line(self) -> str:
+    def _resource_line(self, max_width: "int | None" = None) -> str:
         """Latest CPU/GPU usage as a footer segment, '' when nothing to show.
 
         The monitor starts on first use and runs for the life of the UI: a
         sampler thread at a 2s cadence is cheaper than probing per render,
         and the UI renders far more often than the machine changes its mind.
+
+        ``max_width`` bounds the line: with many GPUs the formatter drops
+        whole segments (lowest value first) instead of overflowing the one
+        pinned footer row and wrapping back onto itself.
         """
         if self._resource_monitor is None:
             try:
@@ -603,7 +607,7 @@ class ChatUI:
             return ""
         from onit.lib.resource_monitor import format_resource_line
 
-        return format_resource_line(self._resource_monitor.snapshot())
+        return format_resource_line(self._resource_monitor.snapshot(), max_width)
 
     def _render_welcome_panel(self) -> Group:
         """Render welcome message when no messages exist."""
@@ -1012,10 +1016,10 @@ class ChatUI:
         from scratch each tick, so nothing between the header and the footer
         can ever go stale or pile up.
         """
-        line = self._resource_line()
+        term_w, term_h = self.console.size
+        line = self._resource_line(max_width=term_w)
         if not line:
             return
-        term_w, term_h = self.console.size
         # Snapshot the transcript *outside* the lock: _screen_lines only
         # changes under the same lock, so a consistent view costs a copy.
         with self._resource_ticker_lock:
