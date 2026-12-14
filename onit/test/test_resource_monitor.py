@@ -616,6 +616,28 @@ def test_disk_segment_shows_smoothed_throughput_when_present():
     assert "r4 MB/s" in line
 
 
+def test_disk_rate_units_adapt():
+    """Rate formatting picks B/s, KB/s, MB/s or GB/s from magnitude."""
+    assert rm._fmt_rate(0.0) == "0 B/s"
+    assert rm._fmt_rate(0.02) == "20 KB/s"
+    assert rm._fmt_rate(0.4) == "410 KB/s"
+    assert rm._fmt_rate(1.0) == "1 MB/s"
+    assert rm._fmt_rate(12.4) == "12 MB/s"
+    assert rm._fmt_rate(900.0) == "900 MB/s"
+    assert rm._fmt_rate(1024.0) == "1.0 GB/s"
+    assert rm._fmt_rate(5320.0) == "5.2 GB/s"
+
+
+def test_disk_segment_renders_adaptive_units():
+    s = ResourceSample()
+    s.disk_used_pct = 50.0
+    s.disk_write_mbs = 0.03
+    s.disk_read_mbs = 1536.0
+    line = format_resource_line(s)
+    assert "w31 KB/s" in line
+    assert "r1.5 GB/s" in line
+
+
 def test_disk_segment_absent_fields_are_dropped():
     """Only capacity known: no throughput text, no blanks."""
     s = ResourceSample()
