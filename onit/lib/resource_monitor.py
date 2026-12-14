@@ -379,11 +379,18 @@ def _fmt_rate(mbs: float) -> str:
 def _fit_line(parts: list, max_width: int) -> str:
     """Drop segments, lowest-value first, until the line fits ``max_width``.
 
-    Drop order: disk throughput (w/r rates inside the disk segment), then
-    the per-GPU segments collapse to one summary (count, peak util, total
-    memory) rather than vanishing, then the disk free-space figure, then
-    the disk segment.  sys and onit are never dropped; if even they do not
-    fit, the line is hard-sliced with an ellipsis.
+    Drop order: the per-GPU segments collapse to one summary (count, peak
+    util, total memory) rather than vanishing, then the disk free-space
+    figure, then the disk read/write rates, then the disk segment.  sys and
+    onit are never dropped; if even they do not fit, the line is
+    hard-sliced with an ellipsis.
+
+    The GPU summary comes first: on a many-GPU host (8 cards) the raw line
+    is far past any terminal width, and putting the small w/r-rate strip
+    first threw away the throughput figures on every tick while the GPU
+    list -- the bulk of the overflow -- was still untouched.  The summary
+    reclaims ~10 chars per card, so it is both the biggest and the
+    cheapest reduction; rates are dropped only once it is not enough.
     """
 
     def _find(prefix: str, current: list) -> "int | None":
@@ -395,22 +402,12 @@ def _fit_line(parts: list, max_width: int) -> str:
     def _strip(seg: str, pattern: str) -> str:
         return re.sub(pattern, "", seg).strip()
 
-    # Stage 1: drop disk throughput (one candidate, no iteration).
-    current = list(parts)
-    di = _find("disk ", current)
-    if di is not None:
-        slim = _strip(current[di], r" w[\d.]+ [KMGT]?B/s| r[\d.]+ [KMGT]?B/s")
-        if slim != current[di]:
-            current[di] = slim
-            line = "⚡ " + " · ".join(current)
-            if len(line) <= max_width:
-                return line
-
-    # Stage 2: collapse the per-GPU segments to one summary.  A summary
+    # Stage 1: collapse the per-GPU segments to one summary.  A summary
     # beats dropping GPUs last-first: with the whole list gone (8 cards)
     # the footer said nothing about GPU state at all, while one segment
     # keeps count, peak utilization and aggregate memory.  Only if even
     # the summary does not fit is it dropped entirely.
+    current = list(parts)
     gpu_indexes = [i for i, p in enumerate(current) if p.startswith("GPU")]
     if len(gpu_indexes) > 1:
         peak = 0.0
@@ -437,9 +434,15 @@ def _fit_line(parts: list, max_width: int) -> str:
         if len(line) <= max_width:
             return line
 
-    # Stage 3: drop the disk free-space figure.
+    # Stage 3: drop the disk read/write rates, then the free-space figure.
     di = _find("disk ", current)
     if di is not None:
+        slim = _strip(current[di], r" w[\d.]+ [KMGT]?B/s| r[\d.]+ [KMGT]?B/s")
+        if slim != current[di]:
+            current[di] = slim
+            line = "⚡ " + " · ".join(current)
+            if len(line) <= max_width:
+                return line
         slim = _strip(current[di], r" \d+ GB free")
         if slim != current[di]:
             current[di] = slim
