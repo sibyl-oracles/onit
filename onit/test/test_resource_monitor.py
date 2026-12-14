@@ -1010,3 +1010,68 @@ def test_env_attribution_precedes_cap_fallback(monkeypatch):
     finally:
         child.kill()
         child.wait()
+
+
+class TestTreeMarker:
+    """Reparented-process attribution via the ONIT_TREE_PID env marker."""
+
+    def test_marker_pid_counts_as_mine(self, monkeypatch):
+        """A pid whose ONIT_TREE_PID matches ours is included in _pids(),
+        which is what feeds both the compute-app pid match and the fd walk."""
+        import psutil
+        import onit.lib.resource_monitor as rm
+
+        class FakeProc:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def children(self, recursive=True):
+                return []
+
+            def environ(self):
+                return {rm._TREE_PID_ENV: "999999"}
+
+        monkeypatch.setattr(psutil, "Process", FakeProc)
+        monkeypatch.setattr(psutil, "pids", lambda: [4242])
+        monkeypatch.setattr(rm.os, "getpid", lambda: 999999)
+        assert 4242 in rm._pids()
+
+    def test_unrelated_env_pid_excluded(self, monkeypatch):
+        import psutil
+        import onit.lib.resource_monitor as rm
+
+        class FakeProc:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def children(self, recursive=True):
+                return []
+
+            def environ(self):
+                return {rm._TREE_PID_ENV: "777"}  # someone else's tag
+
+        monkeypatch.setattr(psutil, "Process", FakeProc)
+        monkeypatch.setattr(psutil, "pids", lambda: [4242])
+        monkeypatch.setattr(rm.os, "getpid", lambda: 999999)
+        assert 4242 not in rm._pids()
+
+    def test_apply_resource_env_stamps_marker(self, monkeypatch):
+        from onit.mcp.servers.tasks.resource_guard import (
+            ONIT_TREE_PID_ENV,
+            apply_resource_env,
+        )
+
+        monkeypatch.setattr("onit.mcp.servers.tasks.resource_guard.MAX_GPUS", 0)
+        env = apply_resource_env({})
+        assert env[ONIT_TREE_PID_ENV] == str(os.getpid())
+
+    def test_marker_survives_existing_value(self, monkeypatch):
+        """setdefault: an operator-pinned marker is not overwritten."""
+        from onit.mcp.servers.tasks.resource_guard import (
+            ONIT_TREE_PID_ENV,
+            apply_resource_env,
+        )
+
+        monkeypatch.setattr("onit.mcp.servers.tasks.resource_guard.MAX_GPUS", 0)
+        env = apply_resource_env({ONIT_TREE_PID_ENV: "123"})
+        assert env[ONIT_TREE_PID_ENV] == "123"

@@ -41,6 +41,11 @@ DEFAULT_MAX_GPUS = 1
 
 ONIT_MAX_THREADS_ENV = "ONIT_MAX_THREADS"
 ONIT_MAX_GPUS_ENV = "ONIT_MAX_GPUS"
+# Marker stamped into every spawned process so the resource monitor can
+# recognize onit's own even after the intermediate shell exits and the
+# kernel reparents the job to init (it then vanishes from any
+# parent-walking process tree, yet may still be running on a GPU).
+ONIT_TREE_PID_ENV = "ONIT_TREE_PID"
 
 
 def _read_int(name: str, default: int) -> int:
@@ -133,6 +138,7 @@ def apply_resource_env(env: dict) -> dict:
     """Add thread caps (and, when a GPU cap is active, CUDA device limits)
     to an env dict for a child process. Existing explicit values set by the
     operator in the parent environment win over our defaults."""
+    env.setdefault(ONIT_TREE_PID_ENV, str(os.getpid()))
     thread_val = _cap_threads_value()
     for var in _THREAD_ENV_VARS:
         if var not in env:
