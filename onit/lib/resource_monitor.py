@@ -113,6 +113,38 @@ def _pids() -> set:
         return {os.getpid()}
 
 
+def _visible_gpu_uuids(by_uuid: dict) -> "list | None":
+    """UUIDs of the devices onit's children may use, or None when uncapped.
+
+    Mirrors the resource guard's device cap: an explicit
+    CUDA_VISIBLE_DEVICES in the environment wins (integer indices, or
+    device UUIDs when the operator uses UUID form), else the
+    ONIT_MAX_GPUS cap applies.  A cap narrows the busy-GPU fallback to
+    devices onit could actually be using; None keeps the old whole-host
+    fallback.  Lazy import + exceptions on purpose: the footer must keep
+    working even if the guard module is absent.
+    """
+    try:
+        if "CUDA_VISIBLE_DEVICES" in os.environ:
+            parts = [p.strip() for p in os.environ["CUDA_VISIBLE_DEVICES"].split(",") if p.strip()]
+            if parts:
+                if all(p.lstrip("-").isdigit() for p in parts):
+                    idxs = {int(p) for p in parts}
+                    if -1 in idxs:  # CUDA convention: -1 = no device at all
+                        return []
+                    return [u for u, v in by_uuid.items() if v[0] in idxs]
+                # UUID/MIG form: match directly against the sweep's UUIDs.
+                return [u for u in by_uuid if u in parts]
+        from onit.mcp.servers.tasks import resource_guard as _rg
+
+        max_gpus = _rg.MAX_GPUS
+    except Exception:
+        return None
+    if max_gpus <= 0:
+        return None
+    return [u for u, v in by_uuid.items() if v[0] < max_gpus]
+
+
 def _sample_gpu(sample: ResourceSample) -> None:
     """Fill ``sample.gpus`` with the GPUs onit is actually using.
 
@@ -125,8 +157,9 @@ def _sample_gpu(sample: ResourceSample) -> None:
     it, so on a shared multi-GPU host the line reflects our devices, not
     whichever card nvidia-smi lists first.  If the per-process query comes
     back empty (older driver, busy GPU) we fall back to any GPU with
-    nonzero utilization; only if that too fails does the footer drop its
-    GPU segment for a tick.
+    nonzero utilization within the device set the resource guard allows
+    (CUDA_VISIBLE_DEVICES / ONIT_MAX_GPUS); only if that too fails does the
+    footer drop its GPU segment for a tick.
     """
     if not _NVIDIA_SMI:
         return
@@ -171,9 +204,14 @@ def _sample_gpu(sample: ResourceSample) -> None:
                         ours.setdefault(f[1])
         if not ours:
             # Per-process attribution unavailable: fall back to GPUs that
-            # are visibly busy, so the footer still says *something*.
+            # are visibly busy, narrowed to the devices the resource guard
+            # lets onit's children use (CUDA_VISIBLE_DEVICES or the
+            # ONIT_MAX_GPUS cap), so a shared 8-GPU host shows onit's one
+            # card, not every busy card on the box.  Without a cap the
+            # whole-host fallback stays as before.
+            allowed = _visible_gpu_uuids(by_uuid)
             for uuid, (idx, name, util, used, total) in by_uuid.items():
-                if util > 0 or used > 0:
+                if (util > 0 or used > 0) and (allowed is None or uuid in allowed):
                     ours.setdefault(uuid)
 
         sample.gpus = [

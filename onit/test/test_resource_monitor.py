@@ -248,8 +248,64 @@ def test_sample_keeps_only_gpus_onit_uses(monkeypatch):
 
 
 def test_sample_falls_back_to_busy_gpus_without_apps(monkeypatch):
-    """No compute-app listing: fall back to GPUs with nonzero activity."""
+    """No compute-app listing, no cap: fall back to GPUs with nonzero activity."""
     _mock_nvidia(monkeypatch, SWEEP, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    import onit.mcp.servers.tasks.resource_guard as rg
+
+    monkeypatch.setattr(rg, "MAX_GPUS", 0)  # 0 = no cap
+    s = ResourceSample()
+    rm._sample_gpu(s)
+    assert [g.index for g in s.gpus] == [0, 2, 3]
+
+
+def test_fallback_narrowed_by_max_gpus(monkeypatch):
+    """Without per-process attribution, the ONIT_MAX_GPUS cap limits the
+    busy-GPU fallback: on an 8-GPU host onit shows its allowed card, not
+    every busy card on the box."""
+    sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
+    _mock_nvidia(monkeypatch, SWEEP, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    import onit.mcp.servers.tasks.resource_guard as rg
+
+    monkeypatch.setattr(rg, "MAX_GPUS", 1)
+    s = ResourceSample()
+    rm._sample_gpu(s)
+    assert [g.index for g in s.gpus] == [0]
+
+
+def test_fallback_narrowed_by_cuda_visible_devices(monkeypatch):
+    """An explicit CUDA_VISIBLE_DEVICES in the environment narrows the
+    fallback to those device indices."""
+    _mock_nvidia(monkeypatch, SWEEP, "")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
+    import onit.mcp.servers.tasks.resource_guard as rg
+
+    monkeypatch.setattr(rg, "MAX_GPUS", 0)  # env wins; cap must not also apply
+    s = ResourceSample()
+    rm._sample_gpu(s)
+    assert [g.index for g in s.gpus] == [2]  # CUDA_VISIBLE_DEVICES are physical idx
+
+
+def test_cuda_visible_devices_negative_means_no_gpus(monkeypatch):
+    """CUDA_VISIBLE_DEVICES=-1 (no devices): the fallback yields nothing."""
+    _mock_nvidia(monkeypatch, SWEEP, "")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
+    s = ResourceSample()
+    rm._sample_gpu(s)
+    assert s.gpus == []
+
+
+def test_fallback_uncapped_when_guard_module_missing(monkeypatch):
+    """If the resource guard can't be imported, the fallback degrades to
+    the old whole-host behavior instead of dropping GPUs."""
+    _mock_nvidia(monkeypatch, SWEEP, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    import onit.mcp.servers.tasks as tasks_pkg
+    import sys as _sys
+
+    monkeypatch.delattr(tasks_pkg, "resource_guard", raising=False)
+    monkeypatch.setitem(_sys.modules, "onit.mcp.servers.tasks.resource_guard", None)
     s = ResourceSample()
     rm._sample_gpu(s)
     assert [g.index for g in s.gpus] == [0, 2, 3]
