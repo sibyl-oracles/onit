@@ -690,3 +690,51 @@ def test_disk_throughput_smoothed_over_window():
     assert lines[0] == 300
     assert lines[1] == 450  # (300+600)/2
     assert lines[2] == 500  # window now [300,600,600]; converges to 600 next tick
+
+
+# --- width fitting (no overflow on narrow terminals / many GPUs) ---
+
+
+def _wide_sample(n_gpus=8):
+    s = ResourceSample()
+    s.cpu_sys_pct, s.proc_cpu_pct, s.proc_mem_mb = 2.0, 120.0, 300
+    s.disk_used_pct, s.disk_free_gb = 70.0, 507
+    s.disk_write_mbs, s.disk_read_mbs = 0.0, 0.0
+    s.gpus = [
+        GpuSample(
+            i,
+            util_pct=100.0 if i >= 4 else 0.0,
+            mem_used_mb=23300 + i if i >= 4 else 38000,
+            mem_total_mb=40960,
+        )
+        for i in range(n_gpus)
+    ]
+    return s
+
+
+def test_width_fits_at_all_widths():
+    for w in (258, 200, 120, 90, 60, 40, 20, 8):
+        out = format_resource_line(_wide_sample(), max_width=w)
+        assert len(out) <= w, (w, len(out), out)
+
+
+def test_width_drops_gpus_before_core_segments():
+    out = format_resource_line(_wide_sample(), max_width=60)
+    assert "sys" in out and "onit" in out and "disk" in out
+    assert "GPU" not in out
+
+
+def test_width_drops_throughput_before_gpus():
+    out = format_resource_line(_wide_sample(), max_width=200)
+    assert "MB/s" not in out and "GPU4" in out and "GPU7" not in out
+
+
+def test_width_drops_high_index_gpus_first():
+    out = format_resource_line(_wide_sample(), max_width=120)
+    assert "GPU2" in out and "GPU3" not in out
+
+
+def test_width_last_resort_keeps_sys_and_onit():
+    out = format_resource_line(_wide_sample(), max_width=20)
+    assert out.startswith("⚡ sys")
+    assert "disk" not in out

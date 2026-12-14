@@ -31,6 +31,7 @@ Everything degrades to absence, never to a crash: no psutil, no GPU, a
 dead sampler -- the footer just drops the corresponding field.
 """
 
+import re
 import os
 import shutil
 import subprocess
@@ -303,7 +304,7 @@ class ResourceMonitor:
             return self._latest
 
 
-def format_resource_line(sample: ResourceSample) -> str:
+def format_resource_line(sample: ResourceSample, max_width: "int | None" = None) -> str:
     """One dim footer segment:
     ``⚡ sys 34% · onit 12% 1.2 GB · disk 73% 12 GB free · GPU0 45% 3.2/8.0 GB``.
 
@@ -313,6 +314,14 @@ def format_resource_line(sample: ResourceSample) -> str:
 
     Drops absent fields instead of printing blanks or ``--``, so a box
     without a GPU gets a CPU/RAM-only line and a dead sampler gets ''.
+
+    When ``max_width`` is set, the line never exceeds it: segments are
+    dropped whole, lowest-value first — disk read/write rates, then the
+    higher-indexed GPUs, then the disk free-space figure, then the disk
+    segment entirely — so the line shortens instead of wrapping (a wrapped
+    footer overflows its one pinned row) or being cut mid-segment.  sys and
+    onit are never dropped; if even those do not fit the line is hard-sliced
+    with an ellipsis as a last resort.
     """
     parts = []
     if sample.cpu_sys_pct is not None:
@@ -343,4 +352,67 @@ def format_resource_line(sample: ResourceSample) -> str:
         parts.append(f"{label} {g.util_pct:.0f}%{mem}")
     if not parts:
         return ""
-    return "⚡ " + " · ".join(parts)
+    line = "⚡ " + " · ".join(parts)
+    if max_width is None or len(line) <= max_width:
+        return line
+    return _fit_line(parts, max_width)
+
+
+def _fit_line(parts: list, max_width: int) -> str:
+    """Drop segments, lowest-value first, until the line fits ``max_width``.
+
+    Drop order: disk throughput (w/r rates inside the disk segment), then
+    GPUs last-first, then the disk free-space figure, then the disk segment.
+    sys and onit are never dropped; if even they do not fit, the line is
+    hard-sliced with an ellipsis.
+    """
+
+    def _find(prefix: str, current: list) -> "int | None":
+        for i, p in enumerate(current):
+            if p.startswith(prefix):
+                return i
+        return None
+
+    def _strip(seg: str, pattern: str) -> str:
+        return re.sub(pattern, "", seg).strip()
+
+    # Stage 1: drop disk throughput (one candidate, no iteration).
+    current = list(parts)
+    di = _find("disk ", current)
+    if di is not None:
+        slim = _strip(current[di], r" w\d+ MB/s| r\d+ MB/s")
+        if slim != current[di]:
+            current[di] = slim
+            line = "⚡ " + " · ".join(current)
+            if len(line) <= max_width:
+                return line
+
+    # Stage 2: drop GPUs, highest index (printed last) first.
+    gpu_indexes = [i for i, p in enumerate(current) if p.startswith("GPU")]
+    for gi in reversed(gpu_indexes):
+        current = current[:gi] + current[gi + 1 :]
+        line = "⚡ " + " · ".join(current)
+        if len(line) <= max_width:
+            return line
+
+    # Stage 3: drop the disk free-space figure.
+    di = _find("disk ", current)
+    if di is not None:
+        slim = _strip(current[di], r" \d+ GB free")
+        if slim != current[di]:
+            current[di] = slim
+            line = "⚡ " + " · ".join(current)
+            if len(line) <= max_width:
+                return line
+        # Stage 4: drop the disk segment entirely.
+        current = current[:di] + current[di + 1 :]
+        line = "⚡ " + " · ".join(current)
+        if len(line) <= max_width:
+            return line
+
+    # Last resort: keep sys and onit, hard-slice with an ellipsis.
+    current = [p for p in current if p.startswith(("sys", "onit"))]
+    line = "⚡ " + " · ".join(current)
+    if len(line) > max_width:
+        line = line[: max_width - 1] + "…"
+    return line
