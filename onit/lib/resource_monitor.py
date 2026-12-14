@@ -338,9 +338,9 @@ def format_resource_line(sample: ResourceSample, max_width: "int | None" = None)
         if sample.disk_free_gb is not None:
             seg += f" {sample.disk_free_gb:.0f} GB free"
         if sample.disk_write_mbs is not None:
-            seg += f" w{sample.disk_write_mbs:.0f} MB/s"
+            seg += f" w{_fmt_rate(sample.disk_write_mbs)}"
         if sample.disk_read_mbs is not None:
-            seg += f" r{sample.disk_read_mbs:.0f} MB/s"
+            seg += f" r{_fmt_rate(sample.disk_read_mbs)}"
         parts.append(seg)
     for g in sample.gpus:
         if g.util_pct is None:
@@ -356,6 +356,24 @@ def format_resource_line(sample: ResourceSample, max_width: "int | None" = None)
     if max_width is None or len(line) <= max_width:
         return line
     return _fit_line(parts, max_width)
+
+
+def _fmt_rate(mbs: float) -> str:
+    """Format a MiB/s rate with an adaptive unit: B/s, KB/s, MB/s or GB/s.
+
+    Trickle rates (small writes, cache-hits reading 0) round to ``0 MB/s``
+    with a fixed unit, which hides the difference between "truly idle" and
+    "moving a little"; sub-MB rates show one decimal (``w0.4 MB/s``) so the
+    two are distinguishable.  Values stay in MiB/s internally; only the
+    rendered unit adapts.
+    """
+    if mbs >= 1024:
+        return f"{mbs / 1024:.1f} GB/s"
+    if mbs >= 1:
+        return f"{mbs:.0f} MB/s"
+    if mbs >= 0.02:
+        return f"{mbs * 1024:.0f} KB/s"
+    return f"{mbs * 1024 * 1024:.0f} B/s"
 
 
 def _fit_line(parts: list, max_width: int) -> str:
@@ -380,7 +398,7 @@ def _fit_line(parts: list, max_width: int) -> str:
     current = list(parts)
     di = _find("disk ", current)
     if di is not None:
-        slim = _strip(current[di], r" w\d+ MB/s| r\d+ MB/s")
+        slim = _strip(current[di], r" w[\d.]+ [KMGT]?B/s| r[\d.]+ [KMGT]?B/s")
         if slim != current[di]:
             current[di] = slim
             line = "⚡ " + " · ".join(current)
