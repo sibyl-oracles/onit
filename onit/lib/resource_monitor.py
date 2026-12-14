@@ -145,21 +145,54 @@ def _visible_gpu_uuids(by_uuid: dict) -> "list | None":
     return [u for u, v in by_uuid.items() if v[0] < max_gpus]
 
 
+def _fd_gpu_indices(mine: set) -> "set | None":
+    """Physical GPU indices a tree process actually holds open, or None.
+
+    The strongest evidence available: a CUDA process keeps
+    /dev/nvidiaN (and /dev/nvidiactl, /dev/nvidia-uvm) open for exactly
+    the physical devices it initialized on.  This is what the kernel says,
+    not what any environment variable claims -- it cannot be confused by
+    the resource guard's blanket CUDA_VISIBLE_DEVICES=0 injection into
+    every spawned process, and it works through container pid namespaces
+    where per-pid compute-app queries fail.  Read-only walk of
+    /proc/<pid>/fd; None (not empty) when /proc is unavailable, so later
+    fallbacks still run.
+    """
+    try:
+        if not os.path.isdir("/proc"):
+            return None
+        found: set = set()
+        for pid in mine - {os.getpid()}:
+            fd_dir = f"/proc/{pid}/fd"
+            try:
+                fds = os.listdir(fd_dir)
+            except OSError:
+                continue
+            for fd in fds:
+                try:
+                    target = os.readlink(os.path.join(fd_dir, fd))
+                except OSError:
+                    continue
+                m = re.match(r"^/dev/nvidia(\d+)$", target)
+                if m:
+                    found.add(int(m.group(1)))
+        return found
+    except Exception:
+        return None
+
+
 def _env_cvd_uuids(mine: set, by_uuid: dict) -> "list | None":
     """UUIDs named in CUDA_VISIBLE_DEVICES of onit's own running children.
 
-    When per-pid compute-app attribution fails (container pid namespaces,
-    older drivers), the next-best evidence of *which* device the agent is
-    using is the environment onit itself gave its children: the resource
-    guard injects CUDA_VISIBLE_DEVICES into every spawned process, and an
-    inline ``CUDA_VISIBLE_DEVICES=7 python train.py`` shows up the same
-    way.  Reads /proc/<pid>/environ (psutil exposes it) per tree pid, so
-    no child cooperation is needed.  The UI's own pid is excluded: its
-    environment predates the task (the guard injects the variable only
-    into spawned children), so it would mis-attribute, e.g. a stale
-    ``CUDA_VISIBLE_DEVICES=0`` in the shell hiding a child's GPU7.
-    Returns None when no child carries the variable, leaving later
-    fallbacks to decide.
+    Third-line evidence, used only when neither the per-pid compute-app
+    query nor the /dev/nvidiaN file-descriptor walk yields anything: the
+    environment onit gave its children.  The resource guard injects
+    CUDA_VISIBLE_DEVICES into every spawned process, so a blanket "0"
+    from the cap is indistinguishable here from a real device choice --
+    which is exactly why this evidence ranks below the fd walk.  An
+    integer-index list is mapped to the sweep's physical indices; a
+    UUID/MIG form matches directly.  Returns None when no child carries
+    the variable, leaving later fallbacks to decide.
     """
     seen: "list | None" = []
     for pid in sorted(mine - {os.getpid()}):
@@ -244,26 +277,43 @@ def _sample_gpu(sample: ResourceSample) -> None:
                     if pid in mine and f[1] in by_uuid:
                         ours.setdefault(f[1])
         if not ours:
-            # Per-process attribution unavailable: try the CUDA_VISIBLE_DEVICES
-            # our own children actually carry (guard-injected or set inline by
-            # the agent) -- this is the exact device the agent asked for, e.g.
-            # GPU7, not the host's first card.  An empty list is real evidence
-            # ("no device"), so only None defers to the fallbacks below.
-            env_uuids = _env_cvd_uuids(mine, by_uuid)
-            if env_uuids is not None:
-                for u in env_uuids:
-                    ours.setdefault(u)
-            if env_uuids is None and not ours:
-                # No attribution of any kind: fall back to GPUs that are
-                # visibly busy, narrowed to the devices the resource guard
-                # lets onit's children use (CUDA_VISIBLE_DEVICES or the
-                # ONIT_MAX_GPUS cap), so a shared 8-GPU host shows onit's one
-                # card, not every busy card on the box.  Without a cap the
-                # whole-host fallback stays as before.
-                allowed = _visible_gpu_uuids(by_uuid)
-                for uuid, (idx, name, util, used, total) in by_uuid.items():
-                    if (util > 0 or used > 0) and (allowed is None or uuid in allowed):
-                        ours.setdefault(uuid)
+            # Per-process attribution unavailable: ask the kernel which
+            # devices onit's children actually hold open (/dev/nvidiaN).
+            # This is ground truth -- the agent's task initialized on these
+            # physical cards -- and cannot be confused by environment
+            # variables.  Empty (not None) is real evidence: no device.
+            fd_idxs = _fd_gpu_indices(mine)
+            if fd_idxs:
+                for u, v in by_uuid.items():
+                    if v[0] in fd_idxs:
+                        ours.setdefault(u)
+            if not ours and fd_idxs is not None:
+                # Kernel says no /dev/nvidiaN is open by our tree: nothing
+                # is running on any GPU this tick.  Do NOT fall through to
+                # env/busy heuristics, which would resurrect a stale GPU0.
+                return
+            if not ours:
+                # /proc unreadable: try CUDA_VISIBLE_DEVICES carried by
+                # our own children (guard-injected or set inline by the
+                # agent).  Weakest of the attributions -- a blanket
+                # guard-injected "0" is indistinguishable from a real
+                # choice -- hence ranked below the fd walk.
+                env_uuids = _env_cvd_uuids(mine, by_uuid)
+                if env_uuids is not None:
+                    for u in env_uuids:
+                        ours.setdefault(u)
+                elif not ours:
+                    # No attribution of any kind: fall back to GPUs that
+                    # are visibly busy, narrowed to the devices the
+                    # resource guard lets onit's children use
+                    # (CUDA_VISIBLE_DEVICES or the ONIT_MAX_GPUS cap), so
+                    # a shared 8-GPU host shows onit's one card, not every
+                    # busy card on the box.  Without a cap the whole-host
+                    # fallback stays as before.
+                    allowed = _visible_gpu_uuids(by_uuid)
+                    for uuid, (idx, name, util, used, total) in by_uuid.items():
+                        if (util > 0 or used > 0) and (allowed is None or uuid in allowed):
+                            ours.setdefault(uuid)
 
         sample.gpus = [
             GpuSample(idx, name, util, used, total)
