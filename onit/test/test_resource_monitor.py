@@ -828,3 +828,98 @@ def test_width_last_resort_keeps_sys_and_onit():
     out = format_resource_line(_wide_sample(), max_width=20)
     assert out.startswith("⚡ sys")
     assert "disk" not in out
+
+
+def _child_with_cvd(cvd):
+    """Spawn a real child process carrying CUDA_VISIBLE_DEVICES in its env."""
+    import subprocess as sp
+
+    return sp.Popen(
+        [sys.executable, "-c", "import time; time.sleep(3)"],
+        env={"CUDA_VISIBLE_DEVICES": cvd, "PATH": os.environ.get("PATH", "")},
+    )
+
+
+def test_child_cuda_visible_devices_attribution(monkeypatch):
+    """No per-pid apps, but a child carries CUDA_VISIBLE_DEVICES=7: the
+    footer must show GPU7 -- the exact device the agent asked for -- not
+    GPU0 from the cap fallback."""
+    sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
+    _mock_nvidia(monkeypatch, sweep8, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    import onit.mcp.servers.tasks.resource_guard as rg
+
+    monkeypatch.setattr(rg, "MAX_GPUS", 1)  # cap would say GPU0
+    child = _child_with_cvd("7")
+    try:
+        s = ResourceSample()
+        rm._sample_gpu(s)
+        assert [g.index for g in s.gpus] == [7]
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_child_env_attribution_multiple_devices(monkeypatch):
+    """CUDA_VISIBLE_DEVICES=2,3 on the child shows both cards, in index order."""
+    sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
+    _mock_nvidia(monkeypatch, sweep8, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    import onit.mcp.servers.tasks.resource_guard as rg
+
+    monkeypatch.setattr(rg, "MAX_GPUS", 1)
+    child = _child_with_cvd("3,2")
+    try:
+        s = ResourceSample()
+        rm._sample_gpu(s)
+        assert [g.index for g in s.gpus] == [2, 3]
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_child_env_attribution_uuid_form(monkeypatch):
+    """UUID-form CUDA_VISIBLE_DEVICES on the child matches the sweep."""
+    _mock_nvidia(monkeypatch, SWEEP, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    child = _child_with_cvd("GPU-A")
+    try:
+        s = ResourceSample()
+        rm._sample_gpu(s)
+        assert [g.index for g in s.gpus] == [0]
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_child_negative_cvd_shows_no_gpus(monkeypatch):
+    """A child with CUDA_VISIBLE_DEVICES=-1 is using no device at all."""
+    _mock_nvidia(monkeypatch, SWEEP, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    child = _child_with_cvd("-1")
+    try:
+        s = ResourceSample()
+        rm._sample_gpu(s)
+        assert s.gpus == []
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_env_attribution_precedes_cap_fallback(monkeypatch):
+    """When a child's env names GPU7, the ONIT_MAX_GPUS=0 whole-host
+    busy-fallback must not add every other busy card."""
+    sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
+    _mock_nvidia(monkeypatch, sweep8, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    import onit.mcp.servers.tasks.resource_guard as rg
+
+    monkeypatch.setattr(rg, "MAX_GPUS", 0)  # uncapped
+    child = _child_with_cvd("7")
+    try:
+        s = ResourceSample()
+        rm._sample_gpu(s)
+        assert [g.index for g in s.gpus] == [7]
+    finally:
+        child.kill()
+        child.wait()
