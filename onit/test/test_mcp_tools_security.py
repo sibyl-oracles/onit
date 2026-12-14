@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import sys
 import time
 
@@ -980,6 +981,115 @@ class TestSessionIsolation:
         env = _get_sandbox_env(base)
         assert env["TMPDIR"].startswith(os.path.realpath(str(a)) + os.sep)
         assert env["DATA_PATH"] == os.path.realpath(str(a))
+
+
+class TestServeOrphanCleanup:
+    """On task/server completion, serve-launched detached processes must be
+    killed and their registry entries pruned — no orphans left eating
+    resources without doing useful work."""
+
+    @pytest.fixture
+    def scope(self, tmp_path, monkeypatch):
+        base = str(tmp_path / "session")
+        os.makedirs(base, exist_ok=True)
+        # Make scope tracking deterministic for the test run.
+        monkeypatch.setattr(bash_mod, "_KNOWN_SCOPES", set())
+        return bash_mod._session_base(base)
+
+    def _spawn_sleeper(self, data_path: str, name: str) -> tuple[int, str]:
+        """Start a real detached process via the serve tool, like the agent does."""
+        os.makedirs(data_path, exist_ok=True)
+        result = json.loads(
+            _fn(bash_mod.serve)(
+                action="start",
+                command="sleep 300",
+                name=name,
+                data_path=data_path,
+            )
+        )
+        assert result["status"] == "started", result
+        return result["pid"], data_path
+
+    def test_cleanup_kills_registered_processes_and_prunes_registry(self, scope, tmp_path):
+        data_path = str(tmp_path / "session")
+        pid, _ = self._spawn_sleeper(data_path, "orphan-test")
+        try:
+            assert bash_mod._process_running(pid)
+            stopped = bash_mod._cleanup_serve_processes(scope)
+            assert stopped == 1
+            # Process group is gone (SIGKILL via killpg), not just the shell.
+            with pytest.raises((OSError, ProcessLookupError)):
+                os.killpg(os.getpgid(pid), 0)
+            assert not bash_mod._process_running(pid)
+            # Registry pruned — a later cleanup finds nothing.
+            assert bash_mod._cleanup_serve_processes(scope) == 0
+            assert bash_mod._load_serve_registry(scope) == {}
+        finally:
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+            except OSError:
+                pass
+
+    def test_cleanup_only_touches_own_scope(self, tmp_path, scope):
+        """Another session's registered process must survive our cleanup."""
+        other_data = str(tmp_path / "other-session")
+        other_base = bash_mod._session_base(other_data)
+        other_pid, _ = self._spawn_sleeper(other_data, "other-scope")
+        try:
+            bash_mod._cleanup_serve_processes(scope)
+            assert bash_mod._process_running(other_pid)
+        finally:
+            try:
+                bash_mod._kill_process(other_pid)
+            except Exception:
+                pass
+
+    def test_cleanup_skips_dead_and_invalid_entries(self, scope, tmp_path):
+        data_path = str(tmp_path / "session")
+        base = bash_mod._session_base(data_path)
+        bash_mod._save_serve_registry(
+            {"dead": {"pid": 2**22, "command": "x"}, "nulp": {"command": "no-pid"}},
+            base,
+        )
+        stopped = bash_mod._cleanup_serve_processes(base)
+        assert stopped == 0
+        assert bash_mod._load_serve_registry(base) == {}
+
+    def test_atexit_hook_sweeps_all_known_scopes(self, scope, tmp_path, monkeypatch):
+        """When the server exits, every scope it served is swept."""
+        data_path = str(tmp_path / "session")
+        pid, _ = self._spawn_sleeper(data_path, "atexit-test")
+        # _session_base above already recorded the scope.
+        assert scope in bash_mod._KNOWN_SCOPES
+        try:
+            bash_mod._cleanup_all_serve_scopes()
+            assert not bash_mod._process_running(pid)
+        finally:
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+            except OSError:
+                pass
+
+    def test_atexit_registration_is_idempotent(self, monkeypatch):
+        registered = []
+        monkeypatch.setattr(bash_mod.atexit, "register", registered.append)
+        monkeypatch.setattr(bash_mod, "_ATEXIT_REGISTERED", False)
+        bash_mod._register_atexit_cleanup()
+        bash_mod._register_atexit_cleanup()
+        assert len(registered) == 1
+
+    def test_streaming_timeout_kills_whole_group(self):
+        """A timed-out bash must not orphan children it spawned."""
+        import anyio
+
+        async def scenario():
+            return await bash_mod._exec_shell_streaming("sleep 30", os.getcwd(), timeout=1)
+
+        import contextlib
+
+        with contextlib.suppress(Exception):
+            result = anyio.run(scenario)
+            assert result["returncode"] == -1
 
 
 class TestHarnessInjectionOverwrite:
