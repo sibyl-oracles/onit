@@ -746,14 +746,26 @@ def test_width_drops_gpus_before_core_segments():
     assert "GPU" not in out
 
 
-def test_width_drops_throughput_before_gpus():
+def test_width_collapses_gpus_to_summary():
+    """A long GPU list becomes one summary segment, not nothing."""
     out = format_resource_line(_wide_sample(), max_width=200)
-    assert "MB/s" not in out and "GPU4" in out and "GPU7" not in out
+    assert "GPU×8 busy 100% 320 GB" in out
+    assert "GPU4 " not in out and "GPU7" not in out
 
 
-def test_width_drops_high_index_gpus_first():
-    out = format_resource_line(_wide_sample(), max_width=120)
-    assert "GPU2" in out and "GPU3" not in out
+def test_width_summary_shows_peak_util_and_total_mem():
+    s = _wide_sample(n_gpus=3)
+    s.gpus[0].util_pct = 15.0
+    s.gpus[1].util_pct = 87.0
+    s.gpus[2].util_pct = 42.0
+    out = format_resource_line(s, max_width=100)
+    assert "GPU×3 busy 87% 120 GB" in out
+
+
+def test_width_summary_dropped_before_core_segments():
+    out = format_resource_line(_wide_sample(), max_width=60)
+    assert "sys" in out and "onit" in out and "disk" in out
+    assert "GPU" not in out
 
 
 def test_width_last_resort_keeps_sys_and_onit():

@@ -380,9 +380,10 @@ def _fit_line(parts: list, max_width: int) -> str:
     """Drop segments, lowest-value first, until the line fits ``max_width``.
 
     Drop order: disk throughput (w/r rates inside the disk segment), then
-    GPUs last-first, then the disk free-space figure, then the disk segment.
-    sys and onit are never dropped; if even they do not fit, the line is
-    hard-sliced with an ellipsis.
+    the per-GPU segments collapse to one summary (count, peak util, total
+    memory) rather than vanishing, then the disk free-space figure, then
+    the disk segment.  sys and onit are never dropped; if even they do not
+    fit, the line is hard-sliced with an ellipsis.
     """
 
     def _find(prefix: str, current: list) -> "int | None":
@@ -405,9 +406,32 @@ def _fit_line(parts: list, max_width: int) -> str:
             if len(line) <= max_width:
                 return line
 
-    # Stage 2: drop GPUs, highest index (printed last) first.
+    # Stage 2: collapse the per-GPU segments to one summary.  A summary
+    # beats dropping GPUs last-first: with the whole list gone (8 cards)
+    # the footer said nothing about GPU state at all, while one segment
+    # keeps count, peak utilization and aggregate memory.  Only if even
+    # the summary does not fit is it dropped entirely.
     gpu_indexes = [i for i, p in enumerate(current) if p.startswith("GPU")]
-    for gi in reversed(gpu_indexes):
+    if len(gpu_indexes) > 1:
+        peak = 0.0
+        total_mem = 0.0
+        seen_mem = False
+        for p in gpu_indexes:
+            m = re.search(r"(\d+)%", current[p])
+            if m:
+                peak = max(peak, float(m.group(1)))
+            m = re.search(r"([\d.]+)/([\d.]+) GB", current[p])
+            if m:
+                total_mem += float(m.group(2))
+                seen_mem = True
+        mem = f" {total_mem:.0f} GB" if seen_mem else ""
+        summary = f"GPU×{len(gpu_indexes)} busy {peak:.0f}%{mem}"
+        current = current[: gpu_indexes[0]] + [summary] + current[gpu_indexes[-1] + 1 :]
+        line = "⚡ " + " · ".join(current)
+        if len(line) <= max_width:
+            return line
+    # Stage 2b: drop the remaining GPU segment(s), last first.
+    for gi in reversed([i for i, p in enumerate(current) if p.startswith("GPU")]):
         current = current[:gi] + current[gi + 1 :]
         line = "⚡ " + " · ".join(current)
         if len(line) <= max_width:
