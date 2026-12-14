@@ -58,6 +58,10 @@ _NVIDIA_QUERY = "index,uuid,name,utilization.gpu,memory.used,memory.total"
 # Per-process compute apps: which pid is on which GPU, and how much memory.
 _NVIDIA_APPS_QUERY = "pid,gpu_uuid,used_memory"
 
+# Env var stamped into every process onit spawns (resource_guard). A pid
+# carrying our marker is ours even after being reparented to init.
+_TREE_PID_ENV = "ONIT_TREE_PID"
+
 
 class GpuSample:
     """One GPU onit is using.  Fields None when unknown."""
@@ -105,12 +109,29 @@ class ResourceSample:
 
 
 def _pids() -> set:
-    """PIDs of this process tree (the UI plus all live descendants)."""
+    """PIDs belonging to onit: live descendants, plus processes tagged as
+    spawned by onit even when the kernel has reparented them (their
+    intermediate shell exited and they now hang off init, invisible to any
+    parent walk while they may still be burning a GPU)."""
+    mine = {os.getpid()}
     try:
         proc = psutil.Process(os.getpid())
-        return {os.getpid()} | {k.pid for k in proc.children(recursive=True)}
+        mine |= {k.pid for k in proc.children(recursive=True)}
     except Exception:
-        return {os.getpid()}
+        pass
+    try:
+        for pid in psutil.pids():
+            if pid in mine:
+                continue
+            try:
+                env = psutil.Process(pid).environ()
+            except Exception:
+                continue
+            if env.get(_TREE_PID_ENV) == str(os.getpid()):
+                mine.add(pid)
+    except Exception:
+        pass
+    return mine
 
 
 def _visible_gpu_uuids(by_uuid: dict) -> "list | None":
