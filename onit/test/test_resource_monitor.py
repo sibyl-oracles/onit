@@ -278,6 +278,7 @@ def test_fallback_narrowed_by_cuda_visible_devices(monkeypatch):
     """An explicit CUDA_VISIBLE_DEVICES in the environment narrows the
     fallback to those device indices."""
     _mock_nvidia(monkeypatch, SWEEP, "")
+    _no_fd_walk(monkeypatch)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
     import onit.mcp.servers.tasks.resource_guard as rg
 
@@ -290,6 +291,7 @@ def test_fallback_narrowed_by_cuda_visible_devices(monkeypatch):
 def test_cuda_visible_devices_negative_means_no_gpus(monkeypatch):
     """CUDA_VISIBLE_DEVICES=-1 (no devices): the fallback yields nothing."""
     _mock_nvidia(monkeypatch, SWEEP, "")
+    _no_fd_walk(monkeypatch)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
     s = ResourceSample()
     rm._sample_gpu(s)
@@ -300,6 +302,7 @@ def test_fallback_uncapped_when_guard_module_missing(monkeypatch):
     """If the resource guard can't be imported, the fallback degrades to
     the old whole-host behavior instead of dropping GPUs."""
     _mock_nvidia(monkeypatch, SWEEP, "")
+    _no_fd_walk(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     import onit.mcp.servers.tasks as tasks_pkg
     import sys as _sys
@@ -840,6 +843,89 @@ def _child_with_cvd(cvd):
     )
 
 
+def _no_fd_walk(monkeypatch):
+    """Force the /dev/nvidiaN fd walk to 'unavailable' so tests exercise the
+    CUDA_VISIBLE_DEVICES fallback even on Linux (where /proc exists but a
+    plain sleep child holds no GPU device open)."""
+    monkeypatch.setattr(rm, "_fd_gpu_indices", lambda mine: None)
+
+
+def _mock_fd_walk(monkeypatch, indices, child_pid=None):
+    """Make the fd walk report the given physical indices for the tree."""
+
+    def fake(mine):
+        if child_pid is not None and child_pid not in mine:
+            return set()
+        return set(indices)
+
+    monkeypatch.setattr(rm, "_fd_gpu_indices", fake)
+
+
+def test_fd_walk_attribution(monkeypatch):
+    """The kernel-level /dev/nvidiaN walk names GPU7: the footer shows GPU7
+    even when the resource guard's cap would claim GPU0 and every child's
+    environment says CVD=0."""
+    sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
+    _mock_nvidia(monkeypatch, sweep8, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    import onit.mcp.servers.tasks.resource_guard as rg
+
+    monkeypatch.setattr(rg, "MAX_GPUS", 1)  # cap would say GPU0
+    _mock_fd_walk(monkeypatch, [7])
+    s = ResourceSample()
+    rm._sample_gpu(s)
+    assert [g.index for g in s.gpus] == [7]
+
+
+def test_fd_walk_empty_means_no_gpus(monkeypatch):
+    """The kernel says our tree holds no /dev/nvidiaN open: nothing is on any
+    GPU, and the busy-fallback must not resurrect a stale GPU0."""
+    sweep8 = "".join(
+        f"{i},UUID-{i},GPU-{i},{'90' if i == 0 else '0'},30000,40000\n" for i in range(8)
+    )
+    _mock_nvidia(monkeypatch, sweep8, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    _mock_fd_walk(monkeypatch, [])  # empty, not None: decisive evidence
+    s = ResourceSample()
+    rm._sample_gpu(s)
+    assert s.gpus == []
+
+
+def test_fd_walk_beats_env_evidence(monkeypatch):
+    """fd walk ranks above the CVD env read: GPU2 open, GPU7 claimed in env."""
+    sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
+    _mock_nvidia(monkeypatch, sweep8, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    child = _child_with_cvd("7")
+    try:
+        monkeypatch.setattr(
+            rm.psutil.Process, "environ", lambda self: {"CUDA_VISIBLE_DEVICES": "7"}
+        )
+        _mock_fd_walk(monkeypatch, [2])
+        s = ResourceSample()
+        rm._sample_gpu(s)
+        assert [g.index for g in s.gpus] == [2]
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_fd_walk_unavailable_defers_to_env(monkeypatch):
+    """/proc unavailable (macOS-style): the env fallback still attributes."""
+    sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
+    _mock_nvidia(monkeypatch, sweep8, "")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    child = _child_with_cvd("7")
+    try:
+        _no_fd_walk(monkeypatch)
+        s = ResourceSample()
+        rm._sample_gpu(s)
+        assert [g.index for g in s.gpus] == [7]
+    finally:
+        child.kill()
+        child.wait()
+
+
 def test_child_cuda_visible_devices_attribution(monkeypatch):
     """No per-pid apps, but a child carries CUDA_VISIBLE_DEVICES=7: the
     footer must show GPU7 -- the exact device the agent asked for -- not
@@ -911,6 +997,7 @@ def test_env_attribution_precedes_cap_fallback(monkeypatch):
     busy-fallback must not add every other busy card."""
     sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
     _mock_nvidia(monkeypatch, sweep8, "")
+    _no_fd_walk(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     import onit.mcp.servers.tasks.resource_guard as rg
 
