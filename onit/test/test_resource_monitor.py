@@ -251,6 +251,7 @@ def test_sample_falls_back_to_busy_gpus_without_apps(monkeypatch):
     """No compute-app listing, no cap: fall back to GPUs with nonzero activity."""
     _mock_nvidia(monkeypatch, SWEEP, "")
     _no_fd_walk(monkeypatch)
+    _no_live_env_read(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     import onit.mcp.servers.tasks.resource_guard as rg
 
@@ -267,6 +268,7 @@ def test_fallback_narrowed_by_max_gpus(monkeypatch):
     sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
     _mock_nvidia(monkeypatch, SWEEP, "")
     _no_fd_walk(monkeypatch)
+    _no_live_env_read(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     import onit.mcp.servers.tasks.resource_guard as rg
 
@@ -850,6 +852,17 @@ def _no_fd_walk(monkeypatch):
     CUDA_VISIBLE_DEVICES fallback even on Linux (where /proc exists but a
     plain sleep child holds no GPU device open)."""
     monkeypatch.setattr(rm, "_fd_gpu_indices", lambda mine: None)
+
+
+def _no_live_env_read(monkeypatch):
+    """Freeze live-process environment reads so attribution cannot pick up
+    unrelated real processes.  On a self-hosted runner the pytest process
+    tree can contain the resident onit agent's servers, whose env carries
+    the guard's blanket CUDA_VISIBLE_DEVICES=0 -- _env_cvd_uuids would then
+    attribute that blanket to the fake sweep and the busy-fallback tests
+    would see GPU0 instead of the whole host."""
+    monkeypatch.setattr(rm, "_env_cvd_uuids", lambda mine, by_uuid: None)
+    monkeypatch.setattr(rm, "_pids", lambda: {os.getpid()})
 
 
 def _mock_fd_walk(monkeypatch, indices, child_pid=None):
