@@ -250,6 +250,7 @@ def test_sample_keeps_only_gpus_onit_uses(monkeypatch):
 def test_sample_falls_back_to_busy_gpus_without_apps(monkeypatch):
     """No compute-app listing, no cap: fall back to GPUs with nonzero activity."""
     _mock_nvidia(monkeypatch, SWEEP, "")
+    _no_fd_walk(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     import onit.mcp.servers.tasks.resource_guard as rg
 
@@ -265,6 +266,7 @@ def test_fallback_narrowed_by_max_gpus(monkeypatch):
     every busy card on the box."""
     sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
     _mock_nvidia(monkeypatch, SWEEP, "")
+    _no_fd_walk(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     import onit.mcp.servers.tasks.resource_guard as rg
 
@@ -932,6 +934,7 @@ def test_child_cuda_visible_devices_attribution(monkeypatch):
     GPU0 from the cap fallback."""
     sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
     _mock_nvidia(monkeypatch, sweep8, "")
+    _no_fd_walk(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     import onit.mcp.servers.tasks.resource_guard as rg
 
@@ -950,6 +953,7 @@ def test_child_env_attribution_multiple_devices(monkeypatch):
     """CUDA_VISIBLE_DEVICES=2,3 on the child shows both cards, in index order."""
     sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
     _mock_nvidia(monkeypatch, sweep8, "")
+    _no_fd_walk(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     import onit.mcp.servers.tasks.resource_guard as rg
 
@@ -967,6 +971,7 @@ def test_child_env_attribution_multiple_devices(monkeypatch):
 def test_child_env_attribution_uuid_form(monkeypatch):
     """UUID-form CUDA_VISIBLE_DEVICES on the child matches the sweep."""
     _mock_nvidia(monkeypatch, SWEEP, "")
+    _no_fd_walk(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     child = _child_with_cvd("GPU-A")
     try:
@@ -981,6 +986,7 @@ def test_child_env_attribution_uuid_form(monkeypatch):
 def test_child_negative_cvd_shows_no_gpus(monkeypatch):
     """A child with CUDA_VISIBLE_DEVICES=-1 is using no device at all."""
     _mock_nvidia(monkeypatch, SWEEP, "")
+    _no_fd_walk(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     child = _child_with_cvd("-1")
     try:

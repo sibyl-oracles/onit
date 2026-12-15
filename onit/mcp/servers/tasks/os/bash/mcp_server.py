@@ -2315,7 +2315,14 @@ def _normalize_to_data_path(path: str, base: str | None = None) -> str:
 
 
 def _kill_process(pid: int, grace_timeout: float = 3.0) -> None:
-    """Send SIGTERM to the process group, wait up to grace_timeout seconds, then SIGKILL."""
+    """Send SIGTERM to the process group, wait up to grace_timeout seconds, then SIGKILL.
+
+    Best-effort reap afterwards: the killed process may be a direct child of
+    this process (serve's own spawns).  Left un-reaped it stays a zombie, and
+    on Linux a process group whose only member is a zombie still accepts
+    killpg(pgid, 0) -- callers that verify death by signal-0 probing would
+    then wrongly conclude the group survived.
+    """
     try:
         os.killpg(os.getpgid(pid), signal.SIGTERM)
     except OSError:
@@ -2323,6 +2330,7 @@ def _kill_process(pid: int, grace_timeout: float = 3.0) -> None:
     deadline = time.monotonic() + grace_timeout
     while time.monotonic() < deadline:
         if not _process_running(pid):
+            _reap_if_child(pid)
             return
         time.sleep(0.5)
     if _process_running(pid):
@@ -2330,6 +2338,17 @@ def _kill_process(pid: int, grace_timeout: float = 3.0) -> None:
             os.killpg(os.getpgid(pid), signal.SIGKILL)
         except OSError:
             os.kill(pid, signal.SIGKILL)
+    _reap_if_child(pid)
+
+
+def _reap_if_child(pid: int) -> None:
+    """waitpid(pid) when pid is our direct child; ignore every error (pid may
+    belong to another process entirely, in which case its own parent reaps
+    it and there is nothing to do)."""
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except (ChildProcessError, OSError, ProcessLookupError):
+        pass
 
 
 def _cleanup_serve_processes(base: str | None = None) -> int:
