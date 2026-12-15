@@ -1036,6 +1036,58 @@ class TestTreeMarker:
         monkeypatch.setattr(rm.os, "getpid", lambda: 999999)
         assert 4242 in rm._pids()
 
+    def test_marker_owned_by_tree_mcp_server_counts_as_mine(self, monkeypatch):
+        """The marker is stamped by the bash MCP server -- a descendant of
+        onit, not onit itself.  A tag naming that descendant must be
+        accepted, or every reparented worker is invisible on Linux."""
+        import psutil
+        import onit.lib.resource_monitor as rm
+
+        mcp_pid = 555000  # bash MCP server, child of onit (999999)
+
+        class FakeProc:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def children(self, recursive=True):
+                # onit's live tree includes the MCP server
+                return [FakeProc(mcp_pid)] if self.pid == 999999 else []
+
+            def parent(self):
+                return FakeProc(999999) if self.pid == mcp_pid else None
+
+            def environ(self):
+                return {rm._TREE_PID_ENV: str(mcp_pid)}
+
+        monkeypatch.setattr(psutil, "Process", FakeProc)
+        monkeypatch.setattr(psutil, "pids", lambda: [4242])
+        monkeypatch.setattr(rm.os, "getpid", lambda: 999999)
+        assert 4242 in rm._pids()
+
+    def test_marker_pointing_outside_tree_excluded(self, monkeypatch):
+        """A tag naming a pid that is not onit nor its descendant (another
+        user's onit, a dead process) must not pull foreign workers in."""
+        import psutil
+        import onit.lib.resource_monitor as rm
+
+        class FakeProc:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def children(self, recursive=True):
+                return []
+
+            def parent(self):
+                return None  # tagged owner's chain does not reach onit
+
+            def environ(self):
+                return {rm._TREE_PID_ENV: "777"}
+
+        monkeypatch.setattr(psutil, "Process", FakeProc)
+        monkeypatch.setattr(psutil, "pids", lambda: [4242])
+        monkeypatch.setattr(rm.os, "getpid", lambda: 999999)
+        assert 4242 not in rm._pids()
+
     def test_unrelated_env_pid_excluded(self, monkeypatch):
         import psutil
         import onit.lib.resource_monitor as rm
