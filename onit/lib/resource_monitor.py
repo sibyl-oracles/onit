@@ -112,7 +112,13 @@ def _pids() -> set:
     """PIDs belonging to onit: live descendants, plus processes tagged as
     spawned by onit even when the kernel has reparented them (their
     intermediate shell exited and they now hang off init, invisible to any
-    parent walk while they may still be burning a GPU)."""
+    parent walk while they may still be burning a GPU).
+
+    A marker counts when it names onit itself OR any live descendant of
+    onit: the marker is stamped by the bash/serve MCP servers, which are
+    onit's own children -- their pid never equals onit's, so an exact
+    equality check matches nothing in production and every reparented
+    worker becomes invisible to attribution."""
     mine = {os.getpid()}
     try:
         proc = psutil.Process(os.getpid())
@@ -127,7 +133,28 @@ def _pids() -> set:
                 env = psutil.Process(pid).environ()
             except Exception:
                 continue
-            if env.get(_TREE_PID_ENV) == str(os.getpid()):
+            tag = env.get(_TREE_PID_ENV, "").strip()
+            if not tag.isdigit():
+                continue
+            owner = int(tag)
+            if owner == os.getpid():
+                mine.add(pid)
+                continue
+            # The stamping server is a descendant of onit; accept markers
+            # naming any live process in onit's own tree.
+            try:
+                ancestors: set = set()
+                p = psutil.Process(owner)
+                while True:
+                    p = p.parent()
+                    if p is None:
+                        break
+                    if p.pid == os.getpid():
+                        ancestors.add(owner)
+                        break
+            except Exception:
+                continue
+            if ancestors:
                 mine.add(pid)
     except Exception:
         pass
