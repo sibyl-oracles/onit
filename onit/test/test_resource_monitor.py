@@ -241,6 +241,8 @@ SWEEP = (
 def test_sample_keeps_only_gpus_onit_uses(monkeypatch):
     """Compute app pid belongs to onit only on UUID-B: GPU3 must be absent."""
     _mock_nvidia(monkeypatch, SWEEP, f"{os.getpid()},UUID-B,10000")
+    _no_fd_walk(monkeypatch)
+    _no_live_env_read(monkeypatch)
     s = ResourceSample()
     rm._sample_gpu(s)
     assert [g.index for g in s.gpus] == [2]
@@ -283,6 +285,7 @@ def test_fallback_narrowed_by_cuda_visible_devices(monkeypatch):
     fallback to those device indices."""
     _mock_nvidia(monkeypatch, SWEEP, "")
     _no_fd_walk(monkeypatch)
+    _no_live_env_read(monkeypatch)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
     import onit.mcp.servers.tasks.resource_guard as rg
 
@@ -296,6 +299,7 @@ def test_cuda_visible_devices_negative_means_no_gpus(monkeypatch):
     """CUDA_VISIBLE_DEVICES=-1 (no devices): the fallback yields nothing."""
     _mock_nvidia(monkeypatch, SWEEP, "")
     _no_fd_walk(monkeypatch)
+    _no_live_env_read(monkeypatch)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
     s = ResourceSample()
     rm._sample_gpu(s)
@@ -307,6 +311,7 @@ def test_fallback_uncapped_when_guard_module_missing(monkeypatch):
     the old whole-host behavior instead of dropping GPUs."""
     _mock_nvidia(monkeypatch, SWEEP, "")
     _no_fd_walk(monkeypatch)
+    _no_live_env_read(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     import onit.mcp.servers.tasks as tasks_pkg
     import sys as _sys
@@ -329,6 +334,8 @@ def test_sample_empty_when_idle_and_no_apps(monkeypatch):
         .replace("500", "0")
     )
     _mock_nvidia(monkeypatch, idle, "")
+    _no_fd_walk(monkeypatch)
+    _no_live_env_read(monkeypatch)
     s = ResourceSample()
     rm._sample_gpu(s)
     assert s.gpus == []
@@ -887,6 +894,7 @@ def test_fd_walk_attribution(monkeypatch):
 
     monkeypatch.setattr(rg, "MAX_GPUS", 1)  # cap would say GPU0
     _mock_fd_walk(monkeypatch, [7])
+    _no_live_env_read(monkeypatch)
     s = ResourceSample()
     rm._sample_gpu(s)
     assert [g.index for g in s.gpus] == [7]
@@ -900,6 +908,7 @@ def test_fd_walk_empty_means_no_gpus(monkeypatch):
     )
     _mock_nvidia(monkeypatch, sweep8, "")
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    _no_live_env_read(monkeypatch)
     _mock_fd_walk(monkeypatch, [])  # empty, not None: decisive evidence
     s = ResourceSample()
     rm._sample_gpu(s)
