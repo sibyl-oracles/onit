@@ -280,8 +280,11 @@ def _sample_gpu(sample: ResourceSample) -> None:
     by onit's own children (guard-injected or set inline) identifies the
     exact device, e.g. GPU7.  If that too is absent, we fall back to any
     GPU with nonzero utilization within the device set the resource guard
-    allows (CUDA_VISIBLE_DEVICES / ONIT_MAX_GPUS); only if all of these
-    fail does the footer drop its GPU segment for a tick.
+    allows (CUDA_VISIBLE_DEVICES / ONIT_MAX_GPUS); if no compute process
+    exists anywhere on the host (a successful sweep proves a GPU is
+    present), the footer shows card 0 at its real -- likely zero --
+    utilization rather than dropping the GPU segment: "idle" and "no GPU"
+    are different states, and the blank segment cannot tell them apart.
     """
     if not _NVIDIA_SMI:
         return
@@ -300,6 +303,19 @@ def _sample_gpu(sample: ResourceSample) -> None:
             if len(f) >= 6:
                 by_uuid[f[1]] = (int(f[0]), f[2], float(f[3]), float(f[4]), float(f[5]))
         if not by_uuid:
+            return
+
+        # Idle-host short circuit, before any attribution attempt: every
+        # device at zero util and zero memory means nothing is running on
+        # any GPU.  A successful sweep proves hardware is present, so the
+        # footer shows card 0 ("GPU0 0%") instead of dropping the GPU
+        # segment -- "idle" and "no GPU" are different states the reader
+        # must be able to tell apart.  Env/cap heuristics are irrelevant
+        # here: nothing is on the cards regardless of what onit may use.
+        if all(util == 0 and used == 0 for (_, _, util, used, _) in by_uuid.values()):
+            first = min(by_uuid.items(), key=lambda kv: kv[1][0])
+            idx, name, util, used, total = first[1]
+            sample.gpus = [GpuSample(idx, name, util, used, total)]
             return
 
         ours: "dict[str, None]" = {}
@@ -336,10 +352,23 @@ def _sample_gpu(sample: ResourceSample) -> None:
                     if v[0] in fd_idxs:
                         ours.setdefault(u)
             if not ours and fd_idxs is not None:
-                # Kernel says no /dev/nvidiaN is open by our tree: nothing
-                # is running on any GPU this tick.  Do NOT fall through to
-                # env/busy heuristics, which would resurrect a stale GPU0.
-                return
+                # Kernel says no /dev/nvidiaN is open by our tree.  That is
+                # decisive ONLY when the host itself has no compute process
+                # at all: a job inside a container (docker run --gpus) keeps
+                # its fds inside the container's pid namespace, invisible
+                # to the host /proc walk, while nvidia-smi still lists the
+                # workload under compute apps.  Empty fd evidence plus live
+                # compute apps means "we cannot see it", not "it is not
+                # running" -- fall through to the weaker heuristics instead
+                # of blanking the footer.
+                if not apps.stdout.strip() and apps.returncode == 0:
+                    # No compute process on the host this tick, but the
+                    # sweep shows nonzero util/memory (a workload the app
+                    # list cannot see -- e.g. a container): "we cannot see
+                    # it" is not "it is not running".  Do NOT fall through
+                    # to env/busy heuristics, which would resurrect a
+                    # stale GPU0 claim on a card onit may not be using.
+                    return
             if not ours:
                 # /proc unreadable: try CUDA_VISIBLE_DEVICES carried by
                 # our own children (guard-injected or set inline by the

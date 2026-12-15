@@ -323,8 +323,10 @@ def test_fallback_uncapped_when_guard_module_missing(monkeypatch):
     assert [g.index for g in s.gpus] == [0, 2, 3]
 
 
-def test_sample_empty_when_idle_and_no_apps(monkeypatch):
-    """Idle host and no process attribution: drop the GPU segment."""
+def test_sample_shows_idle_gpu_when_host_idle_and_no_apps(monkeypatch):
+    """Idle host and no process attribution: show card 0 at its true (zero)
+    utilization.  A GPU-less box never reaches here (no nvidia-smi sweep),
+    so a successful sweep means hardware exists -- 'idle', not 'absent'."""
     idle = (
         SWEEP.replace("90", "0")
         .replace("75", "0")
@@ -338,7 +340,9 @@ def test_sample_empty_when_idle_and_no_apps(monkeypatch):
     _no_live_env_read(monkeypatch)
     s = ResourceSample()
     rm._sample_gpu(s)
-    assert s.gpus == []
+    assert len(s.gpus) == 1
+    assert s.gpus[0].util_pct == 0.0
+    assert s.gpus[0].mem_used_mb == 0.0
 
 
 # ── Full-screen repaint ─────────────────────────────────────────────────────
@@ -901,8 +905,9 @@ def test_fd_walk_attribution(monkeypatch):
 
 
 def test_fd_walk_empty_means_no_gpus(monkeypatch):
-    """The kernel says our tree holds no /dev/nvidiaN open: nothing is on any
-    GPU, and the busy-fallback must not resurrect a stale GPU0."""
+    """The kernel says our tree holds no /dev/nvidiaN open, GPU0 is visibly
+    busy, and no compute app is listable: 'we cannot see it' must not become
+    a stale GPU0 claim -- the fall-through runs and gpus stays empty."""
     sweep8 = "".join(
         f"{i},UUID-{i},GPU-{i},{'90' if i == 0 else '0'},30000,40000\n" for i in range(8)
     )
