@@ -41,9 +41,11 @@ def test_format_includes_cpu_and_memory():
     s.cpu_sys_pct = 34.4
     s.proc_cpu_pct = 12.0
     s.proc_mem_mb = 1230.0
+    s.cores = 16
     line = format_resource_line(s)
-    assert "sys 34%" in line
-    assert "onit 12%" in line
+    assert "CPU sys 34%" in line
+    assert "agent 12%" in line
+    assert "cores 16" in line
     assert "1.2 GB" in line
 
 
@@ -82,10 +84,10 @@ def test_monitor_produces_real_cpu_readings():
         while time.time() < deadline:
             time.sleep(0.3)
             line = format_resource_line(m.snapshot())
-            if "sys" in line:
+            if "CPU sys" in line:
                 break
-        assert "sys" in line, f"no CPU reading after 10s: {line!r}"
-        assert "onit" in line  # process-tree stats present
+        assert "CPU sys" in line, f"no CPU reading after 10s: {line!r}"
+        assert "agent" in line  # process-tree stats present
     finally:
         m.stop()
 
@@ -350,6 +352,23 @@ def test_format_shows_no_gpu_segment():
     s.no_gpu = True
     line = format_resource_line(s)
     assert "GPU tba" in line
+
+
+def test_gpu_tba_shows_alongside_cpu_and_disk():
+    """GPU hardware present but unattributed: 'GPU tba' must appear even
+    though CPU/agent/disk segments fill the line (the Ubuntu bug -- it was
+    previously suppressed by a not-parts guard)."""
+    s = ResourceSample()
+    s.cpu_sys_pct = 2.0
+    s.proc_cpu_pct = 93.0
+    s.proc_mem_mb = 614.0
+    s.cores = 16
+    s.disk_used_pct = 70.0
+    s.no_gpu = True
+    line = format_resource_line(s)
+    assert "GPU tba" in line
+    assert "CPU sys 2%" in line
+    assert "agent 93%" in line
 
 
 def test_busy_host_without_attribution_says_no_gpu(monkeypatch):
@@ -838,7 +857,7 @@ def test_width_fits_at_all_widths():
 
 def test_width_drops_gpus_before_core_segments():
     out = format_resource_line(_wide_sample(), max_width=60)
-    assert "sys" in out and "onit" in out and "disk" in out
+    assert "CPU sys" in out and "agent" in out and "disk" in out
     assert "GPU" not in out
 
 
@@ -860,13 +879,13 @@ def test_width_summary_shows_peak_util_and_total_mem():
 
 def test_width_summary_dropped_before_core_segments():
     out = format_resource_line(_wide_sample(), max_width=60)
-    assert "sys" in out and "onit" in out and "disk" in out
+    assert "CPU sys" in out and "agent" in out and "disk" in out
     assert "GPU" not in out
 
 
 def test_width_last_resort_keeps_sys_and_onit():
     out = format_resource_line(_wide_sample(), max_width=20)
-    assert out.startswith("⚡ sys")
+    assert out.startswith("⚡ CPU sys")
     assert "disk" not in out
 
 
