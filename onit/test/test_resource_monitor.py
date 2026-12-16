@@ -283,7 +283,7 @@ def test_sample_shows_no_gpu_marker_without_apps(monkeypatch):
 
 def test_no_attribution_means_no_gpu_marker(monkeypatch):
     """No compute apps, no fd evidence, no chosen CVD: the footer must say
-    "no GPU", never guess a card.  The guard's blanket CVD=0 injection is
+    "GPU tba", never guess a card.  The guard's blanket CVD=0 injection is
     exactly the kind of non-evidence that once fabricated a GPU0 claim
     while the agent's job loaded onto GPU7."""
     _mock_nvidia(monkeypatch, SWEEP, "")
@@ -349,7 +349,7 @@ def test_format_shows_no_gpu_segment():
     s = ResourceSample()
     s.no_gpu = True
     line = format_resource_line(s)
-    assert "no GPU" in line
+    assert "GPU tba" in line
 
 
 def test_busy_host_without_attribution_says_no_gpu(monkeypatch):

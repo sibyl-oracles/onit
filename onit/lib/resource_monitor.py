@@ -104,7 +104,7 @@ class ResourceSample:
         self.proc_mem_mb: "float | None" = None
         self.gpus: "list[GpuSample]" = []
         # True when nvidia-smi sees hardware but no evidence ties any card
-        # to onit: the footer says "no GPU" instead of guessing one.
+        # to onit: the footer says "GPU tba" instead of guessing one.
         self.no_gpu: bool = False
         self.disk_used_pct: "float | None" = None
         self.disk_free_gb: "float | None" = None
@@ -231,7 +231,7 @@ def _env_cvd_uuids(mine: set, by_uuid: dict) -> "list | None":
     a value the agent chose (e.g. "7" after "use GPU 7") is kept.  An
     integer-index list is mapped to the sweep's physical indices; a
     UUID/MIG form matches directly.  Returns None when no child carries a
-    meaningful value, leaving the "no GPU" state to decide.
+    meaningful value, leaving the "GPU tba" state to decide.
     """
     blanket = _blanket_cvd()
     seen: "list | None" = []
@@ -270,7 +270,7 @@ def _sample_gpu(sample: ResourceSample) -> None:
     whichever card nvidia-smi lists first.  If the per-process query comes
     back empty (older driver, busy GPU), the /dev/nvidiaN file-descriptor
     walk names the exact device, e.g. GPU7.  When no evidence ties any
-    device to onit, the footer says "no GPU" rather than guessing a card:
+    device to onit, the footer says "GPU tba" rather than guessing a card:
     the guard's blanket CUDA_VISIBLE_DEVICES ("0" on a single-GPU cap)
     proves nothing about the agent's actual device choice, and a busy-card
     guess once claimed GPU0 while the agent's job was loading onto GPU7.
@@ -373,7 +373,7 @@ def _sample_gpu(sample: ResourceSample) -> None:
                     # busy-card fallback once claimed GPU0 while the
                     # agent's job was loading onto GPU7 -- the exact
                     # confusion this monitor exists to remove.  The
-                    # footer says "no GPU" until real evidence names a
+                    # footer says "GPU tba" until real evidence names a
                     # card.
                     sample.no_gpu = True
                     return
@@ -553,7 +553,7 @@ def format_resource_line(sample: ResourceSample, max_width: "int | None" = None)
         label = f"GPU{g.index}" if g.index is not None else "GPU"
         parts.append(f"{label} {g.util_pct:.0f}%{mem}")
     if not parts and sample.no_gpu:
-        parts.append("no GPU")
+        parts.append("GPU tba")
     if not parts:
         return ""
     line = "⚡ " + " · ".join(parts)
