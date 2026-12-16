@@ -250,7 +250,8 @@ def test_sample_keeps_only_gpus_onit_uses(monkeypatch):
 
 
 def test_sample_falls_back_to_busy_gpus_without_apps(monkeypatch):
-    """No compute-app listing, no cap: fall back to GPUs with nonzero activity."""
+    """No attribution: 'no GPU', not a busy-card guess (replaces the old
+    busy-fallback, which fabricated GPU claims on shared hosts)."""
     _mock_nvidia(monkeypatch, SWEEP, "")
     _no_fd_walk(monkeypatch)
     _no_live_env_read(monkeypatch)
@@ -260,15 +261,14 @@ def test_sample_falls_back_to_busy_gpus_without_apps(monkeypatch):
     monkeypatch.setattr(rg, "MAX_GPUS", 0)  # 0 = no cap
     s = ResourceSample()
     rm._sample_gpu(s)
-    assert [g.index for g in s.gpus] == [0, 2, 3]
+    assert s.gpus == []
+    assert s.no_gpu is True
 
 
-def test_fallback_narrowed_by_max_gpus(monkeypatch):
-    """Without per-process attribution, the ONIT_MAX_GPUS cap limits the
-    busy-GPU fallback: on an 8-GPU host onit shows its allowed card, not
-    every busy card on the box."""
+def test_sample_shows_no_gpu_marker_without_apps(monkeypatch):
+    """No attribution with the default cap: 'no GPU', never card 0."""
     sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
-    _mock_nvidia(monkeypatch, SWEEP, "")
+    _mock_nvidia(monkeypatch, sweep8, "")
     _no_fd_walk(monkeypatch)
     _no_live_env_read(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
@@ -277,56 +277,57 @@ def test_fallback_narrowed_by_max_gpus(monkeypatch):
     monkeypatch.setattr(rg, "MAX_GPUS", 1)
     s = ResourceSample()
     rm._sample_gpu(s)
-    assert [g.index for g in s.gpus] == [0]
+    assert s.gpus == []
+    assert s.no_gpu is True
 
 
-def test_fallback_narrowed_by_cuda_visible_devices(monkeypatch):
-    """An explicit CUDA_VISIBLE_DEVICES in the environment narrows the
-    fallback to those device indices."""
+def test_no_attribution_means_no_gpu_marker(monkeypatch):
+    """No compute apps, no fd evidence, no chosen CVD: the footer must say
+    "no GPU", never guess a card.  The guard's blanket CVD=0 injection is
+    exactly the kind of non-evidence that once fabricated a GPU0 claim
+    while the agent's job loaded onto GPU7."""
     _mock_nvidia(monkeypatch, SWEEP, "")
     _no_fd_walk(monkeypatch)
     _no_live_env_read(monkeypatch)
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
     import onit.mcp.servers.tasks.resource_guard as rg
 
-    monkeypatch.setattr(rg, "MAX_GPUS", 0)  # env wins; cap must not also apply
-    s = ResourceSample()
-    rm._sample_gpu(s)
-    assert [g.index for g in s.gpus] == [2]  # CUDA_VISIBLE_DEVICES are physical idx
-
-
-def test_cuda_visible_devices_negative_means_no_gpus(monkeypatch):
-    """CUDA_VISIBLE_DEVICES=-1 (no devices): the fallback yields nothing."""
-    _mock_nvidia(monkeypatch, SWEEP, "")
-    _no_fd_walk(monkeypatch)
-    _no_live_env_read(monkeypatch)
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
+    monkeypatch.setattr(rg, "MAX_GPUS", 1)
     s = ResourceSample()
     rm._sample_gpu(s)
     assert s.gpus == []
+    assert s.no_gpu is True
 
 
-def test_fallback_uncapped_when_guard_module_missing(monkeypatch):
-    """If the resource guard can't be imported, the fallback degrades to
-    the old whole-host behavior instead of dropping GPUs."""
+def test_blanket_guard_cvd_is_not_attribution(monkeypatch):
+    """A child whose CVD equals the guard's blanket injection carries no
+    device-choice information: it must not become a GPU0 claim."""
     _mock_nvidia(monkeypatch, SWEEP, "")
     _no_fd_walk(monkeypatch)
-    _no_live_env_read(monkeypatch)
-    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-    import onit.mcp.servers.tasks as tasks_pkg
-    import sys as _sys
+    import onit.mcp.servers.tasks.resource_guard as rg
 
-    monkeypatch.delattr(tasks_pkg, "resource_guard", raising=False)
-    monkeypatch.setitem(_sys.modules, "onit.mcp.servers.tasks.resource_guard", None)
-    s = ResourceSample()
-    rm._sample_gpu(s)
-    assert [g.index for g in s.gpus] == [0, 2, 3]
+    monkeypatch.setattr(rg, "MAX_GPUS", 1)
+    # A live child carrying the blanket value the guard would inject.
+    child = _child_with_cvd(rg.blanket_cvd_value())
+    try:
+        monkeypatch.setattr(
+            rm.psutil.Process,
+            "environ",
+            lambda self: {"CUDA_VISIBLE_DEVICES": rg.blanket_cvd_value()},
+        )
+        s = ResourceSample()
+        rm._sample_gpu(s)
+        assert s.gpus == []
+        assert s.no_gpu is True
+    finally:
+        child.kill()
+        child.wait()
 
 
-def test_sample_shows_idle_gpu_when_host_idle_and_no_apps(monkeypatch):
-    """Idle host and no process attribution: show card 0 at its true (zero)
-    utilization.  A GPU-less box never reaches here (no nvidia-smi sweep),
-    so a successful sweep means hardware exists -- 'idle', not 'absent'."""
+def test_sample_shows_no_gpu_when_host_idle_and_no_apps(monkeypatch):
+    """Idle host and no process attribution: onit is using no GPU, and that
+    is what the footer says.  A GPU-less box never reaches here (no
+    nvidia-smi sweep), so a successful sweep means hardware exists -- the
+    distinction the reader needs is 'onit uses none', not card 0's zero."""
     idle = (
         SWEEP.replace("90", "0")
         .replace("75", "0")
@@ -340,9 +341,30 @@ def test_sample_shows_idle_gpu_when_host_idle_and_no_apps(monkeypatch):
     _no_live_env_read(monkeypatch)
     s = ResourceSample()
     rm._sample_gpu(s)
-    assert len(s.gpus) == 1
-    assert s.gpus[0].util_pct == 0.0
-    assert s.gpus[0].mem_used_mb == 0.0
+    assert s.gpus == []
+    assert s.no_gpu is True
+
+
+def test_format_shows_no_gpu_segment():
+    s = ResourceSample()
+    s.no_gpu = True
+    line = format_resource_line(s)
+    assert "no GPU" in line
+
+
+def test_busy_host_without_attribution_says_no_gpu(monkeypatch):
+    """Other tenants keep the cards busy but nothing ties any device to
+    onit: no busy-card guess, no env guess -- 'no GPU'."""
+    _mock_nvidia(monkeypatch, SWEEP, "")
+    _no_fd_walk(monkeypatch)
+    _no_live_env_read(monkeypatch)
+    import onit.mcp.servers.tasks.resource_guard as rg
+
+    monkeypatch.setattr(rg, "MAX_GPUS", 1)
+    s = ResourceSample()
+    rm._sample_gpu(s)
+    assert s.gpus == []
+    assert s.no_gpu is True
 
 
 # ── Full-screen repaint ─────────────────────────────────────────────────────
@@ -1000,11 +1022,11 @@ def test_child_env_attribution_uuid_form(monkeypatch):
     _mock_nvidia(monkeypatch, SWEEP, "")
     _no_fd_walk(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-    child = _child_with_cvd("GPU-A")
+    child = _child_with_cvd("UUID-B")
     try:
         s = ResourceSample()
         rm._sample_gpu(s)
-        assert [g.index for g in s.gpus] == [0]
+        assert [g.index for g in s.gpus] == [2]
     finally:
         child.kill()
         child.wait()
@@ -1026,15 +1048,12 @@ def test_child_negative_cvd_shows_no_gpus(monkeypatch):
 
 
 def test_env_attribution_precedes_cap_fallback(monkeypatch):
-    """When a child's env names GPU7, the ONIT_MAX_GPUS=0 whole-host
-    busy-fallback must not add every other busy card."""
+    """When a child's env names GPU7, the footer shows GPU7 (the agent's
+    choice), regardless of the ONIT_MAX_GPUS cap."""
     sweep8 = "".join(f"{i},UUID-{i},GPU-{i},90,30000,40000\n" for i in range(8))
     _mock_nvidia(monkeypatch, sweep8, "")
     _no_fd_walk(monkeypatch)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-    import onit.mcp.servers.tasks.resource_guard as rg
-
-    monkeypatch.setattr(rg, "MAX_GPUS", 0)  # uncapped
     child = _child_with_cvd("7")
     try:
         s = ResourceSample()

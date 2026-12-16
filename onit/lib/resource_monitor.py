@@ -90,6 +90,7 @@ class ResourceSample:
         "proc_cpu_pct",
         "proc_mem_mb",
         "gpus",
+        "no_gpu",
         "disk_used_pct",
         "disk_free_gb",
         "disk_read_mbs",
@@ -102,6 +103,9 @@ class ResourceSample:
         self.proc_cpu_pct: "float | None" = None
         self.proc_mem_mb: "float | None" = None
         self.gpus: "list[GpuSample]" = []
+        # True when nvidia-smi sees hardware but no evidence ties any card
+        # to onit: the footer says "no GPU" instead of guessing one.
+        self.no_gpu: bool = False
         self.disk_used_pct: "float | None" = None
         self.disk_free_gb: "float | None" = None
         self.disk_read_mbs: "float | None" = None
@@ -161,38 +165,6 @@ def _pids() -> set:
     return mine
 
 
-def _visible_gpu_uuids(by_uuid: dict) -> "list | None":
-    """UUIDs of the devices onit's children may use, or None when uncapped.
-
-    Mirrors the resource guard's device cap: an explicit
-    CUDA_VISIBLE_DEVICES in the environment wins (integer indices, or
-    device UUIDs when the operator uses UUID form), else the
-    ONIT_MAX_GPUS cap applies.  A cap narrows the busy-GPU fallback to
-    devices onit could actually be using; None keeps the old whole-host
-    fallback.  Lazy import + exceptions on purpose: the footer must keep
-    working even if the guard module is absent.
-    """
-    try:
-        if "CUDA_VISIBLE_DEVICES" in os.environ:
-            parts = [p.strip() for p in os.environ["CUDA_VISIBLE_DEVICES"].split(",") if p.strip()]
-            if parts:
-                if all(p.lstrip("-").isdigit() for p in parts):
-                    idxs = {int(p) for p in parts}
-                    if -1 in idxs:  # CUDA convention: -1 = no device at all
-                        return []
-                    return [u for u, v in by_uuid.items() if v[0] in idxs]
-                # UUID/MIG form: match directly against the sweep's UUIDs.
-                return [u for u in by_uuid if u in parts]
-        from onit.mcp.servers.tasks import resource_guard as _rg
-
-        max_gpus = _rg.MAX_GPUS
-    except Exception:
-        return None
-    if max_gpus <= 0:
-        return None
-    return [u for u, v in by_uuid.items() if v[0] < max_gpus]
-
-
 def _fd_gpu_indices(mine: set) -> "set | None":
     """Physical GPU indices a tree process actually holds open, or None.
 
@@ -203,8 +175,8 @@ def _fd_gpu_indices(mine: set) -> "set | None":
     the resource guard's blanket CUDA_VISIBLE_DEVICES=0 injection into
     every spawned process, and it works through container pid namespaces
     where per-pid compute-app queries fail.  Read-only walk of
-    /proc/<pid>/fd; None (not empty) when /proc is unavailable, so later
-    fallbacks still run.
+    /proc/<pid>/fd; None (not empty) when /proc is unavailable, so the
+    caller decides what absence means.
     """
     try:
         if not os.path.isdir("/proc"):
@@ -229,19 +201,39 @@ def _fd_gpu_indices(mine: set) -> "set | None":
         return None
 
 
+def _blanket_cvd() -> "str | None":
+    """The guard's blanket CUDA_VISIBLE_DEVICES injection, or None.
+
+    apply_resource_env stamps CUDA_VISIBLE_DEVICES=','.join(range(MAX_GPUS))
+    into every spawned process that lacks an explicit value.  A child
+    carrying exactly that string carries no information about the agent's
+    device choice -- it is present on every child whether or not a GPU was
+    ever touched -- so it must not be read as attribution.
+    """
+    try:
+        from onit.mcp.servers.tasks import resource_guard as _rg
+
+        if _rg.MAX_GPUS > 0:
+            return ",".join(str(i) for i in range(_rg.MAX_GPUS))
+    except Exception:
+        pass
+    return None
+
+
 def _env_cvd_uuids(mine: set, by_uuid: dict) -> "list | None":
     """UUIDs named in CUDA_VISIBLE_DEVICES of onit's own running children.
 
     Third-line evidence, used only when neither the per-pid compute-app
     query nor the /dev/nvidiaN file-descriptor walk yields anything: the
-    environment onit gave its children.  The resource guard injects
-    CUDA_VISIBLE_DEVICES into every spawned process, so a blanket "0"
-    from the cap is indistinguishable here from a real device choice --
-    which is exactly why this evidence ranks below the fd walk.  An
+    environment onit gave its children.  The guard's blanket injection
+    (CUDA_VISIBLE_DEVICES=0 under the default single-GPU cap) is filtered
+    out first -- it rides on every child and would fabricate a GPU0 claim;
+    a value the agent chose (e.g. "7" after "use GPU 7") is kept.  An
     integer-index list is mapped to the sweep's physical indices; a
-    UUID/MIG form matches directly.  Returns None when no child carries
-    the variable, leaving later fallbacks to decide.
+    UUID/MIG form matches directly.  Returns None when no child carries a
+    meaningful value, leaving the "no GPU" state to decide.
     """
+    blanket = _blanket_cvd()
     seen: "list | None" = []
     for pid in sorted(mine - {os.getpid()}):
         try:
@@ -249,7 +241,7 @@ def _env_cvd_uuids(mine: set, by_uuid: dict) -> "list | None":
         except Exception:
             continue
         val = env.get("CUDA_VISIBLE_DEVICES", "").strip()
-        if not val:
+        if not val or val == blanket:
             continue
         parts = [p.strip() for p in val.split(",") if p.strip()]
         if not parts:
@@ -276,15 +268,12 @@ def _sample_gpu(sample: ResourceSample) -> None:
     A GPU enters the footer only when one of onit's own pids shows up on
     it, so on a shared multi-GPU host the line reflects our devices, not
     whichever card nvidia-smi lists first.  If the per-process query comes
-    back empty (older driver, busy GPU), the CUDA_VISIBLE_DEVICES carried
-    by onit's own children (guard-injected or set inline) identifies the
-    exact device, e.g. GPU7.  If that too is absent, we fall back to any
-    GPU with nonzero utilization within the device set the resource guard
-    allows (CUDA_VISIBLE_DEVICES / ONIT_MAX_GPUS); if no compute process
-    exists anywhere on the host (a successful sweep proves a GPU is
-    present), the footer shows card 0 at its real -- likely zero --
-    utilization rather than dropping the GPU segment: "idle" and "no GPU"
-    are different states, and the blank segment cannot tell them apart.
+    back empty (older driver, busy GPU), the /dev/nvidiaN file-descriptor
+    walk names the exact device, e.g. GPU7.  When no evidence ties any
+    device to onit, the footer says "no GPU" rather than guessing a card:
+    the guard's blanket CUDA_VISIBLE_DEVICES ("0" on a single-GPU cap)
+    proves nothing about the agent's actual device choice, and a busy-card
+    guess once claimed GPU0 while the agent's job was loading onto GPU7.
     """
     if not _NVIDIA_SMI:
         return
@@ -307,15 +296,13 @@ def _sample_gpu(sample: ResourceSample) -> None:
 
         # Idle-host short circuit, before any attribution attempt: every
         # device at zero util and zero memory means nothing is running on
-        # any GPU.  A successful sweep proves hardware is present, so the
-        # footer shows card 0 ("GPU0 0%") instead of dropping the GPU
-        # segment -- "idle" and "no GPU" are different states the reader
-        # must be able to tell apart.  Env/cap heuristics are irrelevant
-        # here: nothing is on the cards regardless of what onit may use.
+        # any GPU -- onit included.  A successful sweep proves hardware is
+        # present, so this is not "no hardware"; it is "onit is using no
+        # GPU right now", which is exactly what the reader should see.
+        # Env/cap heuristics are irrelevant here: nothing is on the cards
+        # regardless of what onit may use.
         if all(util == 0 and used == 0 for (_, _, util, used, _) in by_uuid.values()):
-            first = min(by_uuid.items(), key=lambda kv: kv[1][0])
-            idx, name, util, used, total = first[1]
-            sample.gpus = [GpuSample(idx, name, util, used, total)]
+            sample.no_gpu = True
             return
 
         ours: "dict[str, None]" = {}
@@ -365,32 +352,31 @@ def _sample_gpu(sample: ResourceSample) -> None:
                     # No compute process on the host this tick, but the
                     # sweep shows nonzero util/memory (a workload the app
                     # list cannot see -- e.g. a container): "we cannot see
-                    # it" is not "it is not running".  Do NOT fall through
-                    # to env/busy heuristics, which would resurrect a
-                    # stale GPU0 claim on a card onit may not be using.
+                    # it" is not "it is not running", but neither is it
+                    # evidence of a device.  Say "no GPU" rather than
+                    # guessing one -- a wrong card claim is worse than a
+                    # cautious blank.
+                    sample.no_gpu = True
                     return
             if not ours:
                 # /proc unreadable: try CUDA_VISIBLE_DEVICES carried by
-                # our own children (guard-injected or set inline by the
-                # agent).  Weakest of the attributions -- a blanket
-                # guard-injected "0" is indistinguishable from a real
-                # choice -- hence ranked below the fd walk.
+                # our own children -- but only values the agent actually
+                # chose.  The guard's blanket injection is filtered out
+                # inside _env_cvd_uuids; anything surviving names a card
+                # the agent deliberately picked.
                 env_uuids = _env_cvd_uuids(mine, by_uuid)
                 if env_uuids is not None:
                     for u in env_uuids:
                         ours.setdefault(u)
-                elif not ours:
-                    # No attribution of any kind: fall back to GPUs that
-                    # are visibly busy, narrowed to the devices the
-                    # resource guard lets onit's children use
-                    # (CUDA_VISIBLE_DEVICES or the ONIT_MAX_GPUS cap), so
-                    # a shared 8-GPU host shows onit's one card, not every
-                    # busy card on the box.  Without a cap the whole-host
-                    # fallback stays as before.
-                    allowed = _visible_gpu_uuids(by_uuid)
-                    for uuid, (idx, name, util, used, total) in by_uuid.items():
-                        if (util > 0 or used > 0) and (allowed is None or uuid in allowed):
-                            ours.setdefault(uuid)
+                if not ours:
+                    # No attribution of any kind.  Do NOT guess: a
+                    # busy-card fallback once claimed GPU0 while the
+                    # agent's job was loading onto GPU7 -- the exact
+                    # confusion this monitor exists to remove.  The
+                    # footer says "no GPU" until real evidence names a
+                    # card.
+                    sample.no_gpu = True
+                    return
 
         sample.gpus = [
             GpuSample(idx, name, util, used, total)
@@ -566,6 +552,8 @@ def format_resource_line(sample: ResourceSample, max_width: "int | None" = None)
             mem = f" {g.mem_used_mb / 1024:.1f}/{g.mem_total_mb / 1024:.1f} GB"
         label = f"GPU{g.index}" if g.index is not None else "GPU"
         parts.append(f"{label} {g.util_pct:.0f}%{mem}")
+    if not parts and sample.no_gpu:
+        parts.append("no GPU")
     if not parts:
         return ""
     line = "⚡ " + " · ".join(parts)

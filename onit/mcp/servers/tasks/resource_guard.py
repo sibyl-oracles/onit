@@ -134,6 +134,15 @@ def _cap_threads_value() -> str:
     return str(min(MAX_THREADS, os.cpu_count() or 1))
 
 
+def blanket_cvd_value() -> "str | None":
+    """The exact CUDA_VISIBLE_DEVICES string the guard injects, or None
+    when no GPU cap is active.  The resource monitor uses this to tell a
+    blanket injection (no information) from a value the agent chose."""
+    if MAX_GPUS > 0:
+        return ",".join(str(i) for i in range(MAX_GPUS))
+    return None
+
+
 def apply_resource_env(env: dict) -> dict:
     """Add thread caps (and, when a GPU cap is active, CUDA device limits)
     to an env dict for a child process. Existing explicit values set by the
