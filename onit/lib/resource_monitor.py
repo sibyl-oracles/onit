@@ -89,6 +89,7 @@ class ResourceSample:
         "cpu_sys_pct",
         "proc_cpu_pct",
         "proc_mem_mb",
+        "cores",
         "gpus",
         "no_gpu",
         "disk_used_pct",
@@ -102,6 +103,7 @@ class ResourceSample:
         self.cpu_sys_pct: "float | None" = None
         self.proc_cpu_pct: "float | None" = None
         self.proc_mem_mb: "float | None" = None
+        self.cores: "int | None" = None
         self.gpus: "list[GpuSample]" = []
         # True when nvidia-smi sees hardware but no evidence ties any card
         # to onit: the footer says "GPU tba" instead of guessing one.
@@ -481,6 +483,10 @@ class ResourceMonitor:
             except Exception:
                 pass
             try:
+                s.cores = psutil.cpu_count(logical=True)
+            except Exception:
+                pass
+            try:
                 if proc is None:
                     proc = psutil.Process(self._pid)
                 s.proc_cpu_pct = proc.cpu_percent(interval=None)
@@ -508,7 +514,7 @@ class ResourceMonitor:
 
 def format_resource_line(sample: ResourceSample, max_width: "int | None" = None) -> str:
     """One dim footer segment:
-    ``⚡ sys 34% · onit 12% 1.2 GB · disk 73% 12 GB free · GPU0 45% 3.2/8.0 GB``.
+    ``⚡ CPU sys 34% · agent 12% 1.2 GB · cores 16 · disk 73% 12 GB free · GPU0 45% 3.2/8.0 GB``.
 
     The GPU segments cover exactly the devices onit's process tree is using
     (matched through nvidia-smi's compute-app list), so on a multi-GPU host
@@ -521,17 +527,19 @@ def format_resource_line(sample: ResourceSample, max_width: "int | None" = None)
     dropped whole, lowest-value first — disk read/write rates, then the
     higher-indexed GPUs, then the disk free-space figure, then the disk
     segment entirely — so the line shortens instead of wrapping (a wrapped
-    footer overflows its one pinned row) or being cut mid-segment.  sys and
-    onit are never dropped; if even those do not fit the line is hard-sliced
+    footer overflows its one pinned row) or being cut mid-segment.  CPU sys and
+    agent are never dropped; if even those do not fit the line is hard-sliced
     with an ellipsis as a last resort.
     """
     parts = []
     if sample.cpu_sys_pct is not None:
-        parts.append(f"sys {sample.cpu_sys_pct:.0f}%")
+        parts.append(f"CPU sys {sample.cpu_sys_pct:.0f}%")
     if sample.proc_cpu_pct is not None or sample.proc_mem_mb is not None:
         cpu = f"{sample.proc_cpu_pct:.0f}%" if sample.proc_cpu_pct is not None else "?"
         mem = f"{sample.proc_mem_mb / 1024:.1f} GB" if sample.proc_mem_mb is not None else ""
-        parts.append(f"onit {cpu}{(' ' + mem) if mem else ''}")
+        parts.append(f"agent {cpu}{(' ' + mem) if mem else ''}")
+    if sample.cores is not None:
+        parts.append(f"cores {sample.cores}")
     if sample.disk_used_pct is not None:
         seg = f"disk {sample.disk_used_pct:.0f}%"
         # Warn at 90%: a full disk kills serving and the session store.
@@ -552,7 +560,10 @@ def format_resource_line(sample: ResourceSample, max_width: "int | None" = None)
             mem = f" {g.mem_used_mb / 1024:.1f}/{g.mem_total_mb / 1024:.1f} GB"
         label = f"GPU{g.index}" if g.index is not None else "GPU"
         parts.append(f"{label} {g.util_pct:.0f}%{mem}")
-    if not parts and sample.no_gpu:
+    if sample.no_gpu:
+        # GPU hardware is present but nothing onit's process tree is using
+        # a card yet: say so even alongside CPU/disk segments, so "GPU tba"
+        # is never silently swallowed by a full footer.
         parts.append("GPU tba")
     if not parts:
         return ""
@@ -585,8 +596,8 @@ def _fit_line(parts: list, max_width: int) -> str:
 
     Drop order: the per-GPU segments collapse to one summary (count, peak
     util, total memory) rather than vanishing, then the disk free-space
-    figure, then the disk read/write rates, then the disk segment.  sys and
-    onit are never dropped; if even they do not fit, the line is
+    figure, then the disk read/write rates, then the disk segment.  CPU sys and
+    agent are never dropped; if even they do not fit, the line is
     hard-sliced with an ellipsis.
 
     The GPU summary comes first: on a many-GPU host (8 cards) the raw line
@@ -659,8 +670,8 @@ def _fit_line(parts: list, max_width: int) -> str:
         if len(line) <= max_width:
             return line
 
-    # Last resort: keep sys and onit, hard-slice with an ellipsis.
-    current = [p for p in current if p.startswith(("sys", "onit"))]
+    # Last resort: keep the CPU/agent segments, hard-slice with an ellipsis.
+    current = [p for p in current if p.startswith(("CPU sys", "agent"))]
     line = "⚡ " + " · ".join(current)
     if len(line) > max_width:
         line = line[: max_width - 1] + "…"
