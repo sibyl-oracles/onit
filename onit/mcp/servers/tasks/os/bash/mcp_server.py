@@ -3036,6 +3036,9 @@ Args:
 - case_sensitive: Case-sensitive search
 - include_hidden: Include hidden files
 - max_results: Maximum results to return
+- allow_network: Allow a scan of a network mount (NFS/CIFS). Default false: a recursive scan there streams every byte over the link and starves the host. Narrow the path instead when you can.
+
+The scan is time-bounded (120s) and result-capped.
 
 Returns JSON: {results, total_files, total_matches, status}
 Each result includes: {file, line_number, content}""",
@@ -3047,6 +3050,7 @@ def search_directory(
     case_sensitive: bool = False,
     include_hidden: bool = False,
     max_results: int = 100,
+    allow_network: bool = False,
     data_path: str = "",
 ) -> str:
     base = _session_base(data_path)
@@ -3059,6 +3063,7 @@ def search_directory(
         case_sensitive=case_sensitive,
         include_hidden=include_hidden,
         max_results=max_results,
+        allow_network=allow_network,
         validate_dir_path=lambda p: _validate_dir_path(p, base=base),
         run_command=lambda *a, **kw: _run_command(*a, base=base, **kw),
     )
@@ -3115,6 +3120,9 @@ Args:
 - size_filter: Size filter (e.g., "+1M", "-100k", "50k")
 - modified_days: Modified within N days (e.g., 7 for last week)
 - max_results: Maximum results
+- allow_network: Allow a walk of a network mount (NFS/CIFS). Default false: walking one streams every directory entry over the link. Narrow the path or set max_depth instead when you can.
+
+The walk is time-bounded (120s).
 
 Returns JSON: {files, total_files, directory, status}""",
 )
@@ -3126,6 +3134,7 @@ def find_files(
     size_filter: Optional[str] = None,
     modified_days: Optional[int] = None,
     max_results: int = 100,
+    allow_network: bool = False,
     data_path: str = "",
 ) -> str:
     base = _session_base(data_path)
@@ -3140,6 +3149,7 @@ def find_files(
         size_filter=size_filter,
         modified_days=modified_days,
         max_results=max_results,
+        allow_network=allow_network,
         validate_dir_path=lambda p: _validate_dir_path(p, base=base),
         run_command=lambda *a, **kw: _run_command(*a, base=base, **kw),
     )
