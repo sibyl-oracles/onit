@@ -372,6 +372,9 @@ Args:
 - case_sensitive: Case-sensitive matching
 - include_hidden: Include hidden files/directories
 - max_results: Maximum matches to return
+- allow_network: Allow a scan of a network mount (NFS/CIFS). Default false: a recursive scan there streams every byte over the link and starves the host. Narrow the path instead when you can.
+
+The scan is time-bounded (120s) and result-capped.
 
 Returns JSON: {results, total_matches, pattern, directory, file_pattern, status}
 Each result includes: {file, line_number, content}""",
@@ -383,6 +386,7 @@ def grep(
     case_sensitive: bool = False,
     include_hidden: bool = False,
     max_results: int = 100,
+    allow_network: bool = False,
     data_path: str = "",
 ) -> str:
     if err := _validate_required(path=path, pattern=pattern):
@@ -394,6 +398,7 @@ def grep(
         case_sensitive=case_sensitive,
         include_hidden=include_hidden,
         max_results=max_results,
+        allow_network=allow_network,
         data_path=data_path,
     )
 

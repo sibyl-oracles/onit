@@ -350,10 +350,20 @@ def get_file_content(file_path: str) -> tuple[str, str]:
 #   3. Excluded directories + nice — heavyweight dependency/cache dirs are
 #      skipped even when not hidden, and grep runs at low CPU priority so a
 #      worst-case scan cannot starve the host while it runs.
+#   4. Network-mount refusal — a recursive scan of an NFS/CIFS tree streams
+#      every byte over the link (one grep over /raid sustained ~300 MB/s and
+#      slowed the whole host). nice/ionice cannot throttle that, so the scan
+#      is refused unless the caller narrows the path or opts in.
+from onit.mcp.servers.tasks.fs_guard import network_scan_refusal
 from onit.mcp.servers.tasks.resource_guard import nice_prefix
 
 HARD_RESULT_CAP = 500
 GREP_MAX_FILE_MB = 50
+# Wall-clock ceiling for a recursive scan. A local scan of a sane tree
+# finishes in seconds; anything still running after this is walking a tree
+# nobody meant to walk, and the pipeline is killed rather than left to
+# stream bytes for the rest of the turn.
+GREP_TIMEOUT_S = 120
 GREP_EXCLUDE_DIRS = (
     "node_modules",
     "__pycache__",
@@ -376,6 +386,8 @@ def search_directory_impl(
     max_results: int,
     validate_dir_path: Callable[[str], str],
     run_command: Callable[..., Dict[str, Any]],
+    allow_network: bool = False,
+    timeout: int = GREP_TIMEOUT_S,
 ) -> str:
     """Core logic for search_directory tool."""
     if err := validate_required(directory=directory, pattern=pattern):
@@ -391,6 +403,18 @@ def search_directory_impl(
                     "status": "error",
                 }
             )
+
+        if not allow_network:
+            refusal = network_scan_refusal(dir_path, "search_directory")
+            if refusal:
+                return json.dumps(
+                    {
+                        "error": refusal,
+                        "directory": dir_path,
+                        "status": "refused",
+                        "hint": "narrow the path, or pass allow_network=true",
+                    }
+                )
 
         # find prunes heavyweight directories (hidden dirs unless requested,
         # plus the known dependency/cache list), skips files larger than
@@ -415,7 +439,20 @@ def search_directory_impl(
             f"| head -n {max_results}"
         )
 
-        result = run_command(cmd, cwd=dir_path)
+        result = run_command(cmd, cwd=dir_path, timeout=timeout)
+
+        if result.get("status") == "timeout":
+            return json.dumps(
+                {
+                    "error": (
+                        f"Search stopped after {timeout}s. The tree is too large to "
+                        f"scan recursively — narrow the directory or the file_pattern."
+                    ),
+                    "directory": dir_path,
+                    "pattern": pattern,
+                    "status": "timeout",
+                }
+            )
 
         if result.get("status") == "error":
             return json.dumps(result)
@@ -554,6 +591,8 @@ def find_files_impl(
     max_results: int,
     validate_dir_path: Callable[[str], str],
     run_command: Callable[..., Dict[str, Any]],
+    allow_network: bool = False,
+    timeout: int = GREP_TIMEOUT_S,
 ) -> str:
     """Core logic for find_files tool."""
     try:
@@ -567,6 +606,18 @@ def find_files_impl(
                     "status": "error",
                 }
             )
+
+        if not allow_network:
+            refusal = network_scan_refusal(dir_path, "find_files")
+            if refusal:
+                return json.dumps(
+                    {
+                        "error": refusal,
+                        "directory": dir_path,
+                        "status": "refused",
+                        "hint": "narrow the path, or pass allow_network=true",
+                    }
+                )
 
         max_results = int(max_results)
         if max_results <= 0:
@@ -620,7 +671,19 @@ def find_files_impl(
 
         cmd = " ".join(cmd_parts) + f" 2>/dev/null | head -n {max_results}"
 
-        result = run_command(cmd, cwd=dir_path)
+        result = run_command(cmd, cwd=dir_path, timeout=timeout)
+
+        if result.get("status") == "timeout":
+            return json.dumps(
+                {
+                    "error": (
+                        f"Search stopped after {timeout}s. The tree is too large to "
+                        f"walk recursively — narrow the directory or set max_depth."
+                    ),
+                    "directory": dir_path,
+                    "status": "timeout",
+                }
+            )
 
         if result.get("status") == "error":
             return json.dumps(result)
