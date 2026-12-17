@@ -347,6 +347,7 @@ def get_file_content(file_path: str) -> tuple[str, str]:
 #   2. -I (binary-files=without-match) — skips binaries instead of scanning
 #      and printing "Binary file matches", which also avoids megabyte lines
 #      from bundles (the 300-char clip below is the second line of defense).
+#      The flag comes from scan_guard so the bash tool applies the same rule.
 #   3. Excluded directories + nice — heavyweight dependency/cache dirs are
 #      skipped even when not hidden, and grep runs at low CPU priority so a
 #      worst-case scan cannot starve the host while it runs.
@@ -356,6 +357,7 @@ def get_file_content(file_path: str) -> tuple[str, str]:
 #      is refused unless the caller narrows the path or opts in.
 from onit.mcp.servers.tasks.fs_guard import network_scan_refusal
 from onit.mcp.servers.tasks.resource_guard import nice_prefix
+from onit.mcp.servers.tasks.scan_guard import grep_binary_flags
 
 HARD_RESULT_CAP = 500
 GREP_MAX_FILE_MB = 50
@@ -420,7 +422,9 @@ def search_directory_impl(
         # plus the known dependency/cache list), skips files larger than
         # GREP_MAX_FILE_MB, and feeds grep via NUL-delimited xargs so odd
         # filenames survive. -H keeps the "file:line:content" shape even when
-        # grep is handed a single file. nice keeps a worst-case scan from
+        # grep is handed a single file. -I skips binaries: a checkpoint or a
+        # .so cannot match a text pattern, so reading it buys nothing and
+        # costs the bytes (see scan_guard). nice keeps a worst-case scan from
         # starving the host.
         max_results = max(1, min(int(max_results), HARD_RESULT_CAP))
 
@@ -432,10 +436,19 @@ def search_directory_impl(
                 continue
             prune += f" -o -name {shlex.quote(d)}"
 
+        binary_flags = "".join(f.lstrip("-") for f in grep_binary_flags("grep"))
+        # One bundle, no repeated letters: -n, -I, -E, -H, and -i when the
+        # search is case-insensitive. Built as a set so re-running the guard
+        # over this pipeline cannot produce -nIEHii. No hyphen inside the
+        # bundle: BSD grep reads "-n-IEH" as the long option "--IEH".
+        grep_flags = "".join(
+            dict.fromkeys(["n", *binary_flags, "E", "H"] + ([] if case_sensitive else ["i"]))
+        )
         cmd = (
             f"{nice_prefix('find .')} \\( {prune} \\) -prune -o -type f "
             f"-size -{GREP_MAX_FILE_MB}M -name {shlex.quote(file_pattern)} -print0 "
-            f"| xargs -0 grep -nIEH{'i' if not case_sensitive else ''} -- {shlex.quote(pattern)} 2>/dev/null "
+            f"| xargs -0 grep -{grep_flags} "
+            f"-- {shlex.quote(pattern)} 2>/dev/null "
             f"| head -n {max_results}"
         )
 
@@ -653,6 +666,17 @@ def find_files_impl(
             )
 
         cmd_parts = ["find", shlex.quote(dir_path)]
+
+        # find_files returns names, not contents, so it never reads a file's
+        # bytes -- there is nothing for a binary skip to save here. It still
+        # gets the same directory pruning as the grep scan, so a walk of a
+        # project tree does not descend into node_modules/.git/venv, which is
+        # where the entry count (and the stat calls) actually go.
+        prune = ["-name .onit"]
+        for d in GREP_EXCLUDE_DIRS:
+            if d != ".onit":
+                prune += ["-o", "-name", shlex.quote(d)]
+        cmd_parts.append(f"\\( {' '.join(prune)} \\) -prune -o")
 
         if max_depth is not None:
             cmd_parts.append(f"-maxdepth {max_depth}")

@@ -84,6 +84,7 @@ from onit.mcp.servers.tasks.os.bash.command_policy import (
     evaluate_command as _evaluate_command_policy,
     installs_sealed as _installs_sealed,
 )
+from onit.mcp.servers.tasks.scan_guard import force_binary_skip as _force_binary_skip
 from onit.lib.secrets import mask_output as _mask_output
 from onit.mcp.servers.tasks.os.bash.approvals import (
     BROKER as _APPROVALS,
@@ -1899,6 +1900,13 @@ async def bash(
         # reach the transcript in either output or the echoed command.
         env = _get_sandbox_env(base)
 
+        # A recursive grep that reads binaries pays for bytes it cannot use,
+        # and prints one "Binary file ... matches" line per blob. -I costs
+        # nothing and is applied after the gate, so the command a person
+        # approved is the command that was judged -- only the binary policy
+        # changes. An explicit -a/--text is left alone.
+        command = _force_binary_skip(command)
+
         # Execute command with streaming output via ctx.log()
         result = await _exec_shell_streaming(command, work_dir, timeout, ctx=ctx, base=base)
 
@@ -3004,6 +3012,10 @@ def _run_command(
         work_dir = os.path.abspath(os.path.expanduser(cwd))
         if not os.path.isdir(work_dir):
             return {"error": f"Directory does not exist: {work_dir}", "status": "error"}
+
+        # Same binary-skip policy as the bash tool: a recursive grep here is
+        # the server's own pipeline, but the rule is the same one place.
+        command = _force_binary_skip(command)
 
         result = _exec_shell(command, work_dir, timeout, base=base)
 
