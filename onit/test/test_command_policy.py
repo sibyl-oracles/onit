@@ -597,3 +597,69 @@ class TestJailContainment:
         other = tmp_path / "other"
         other.mkdir()
         assert self._verdict(f"cat {other}/secret.txt", str(jail)) == "deny"
+
+
+# ── Regression: permission-rule segmentation ─────────────────────────────────
+
+
+class TestPermissionRuleSegmentation:
+    """A deny rule was bypassed by `&`, `$(...)`, backticks and process subs.
+
+    Rules are matched against segments produced by splitting on sequencing
+    operators.  The splitter knew || && ; | and newline, and the comment
+    claimed it "can only over-block, never under-block a deny rule".  That was
+    not true: a bare "&" backgrounds a command, and $(...), `...`, <(...) and
+    >(...) are command positions, so `ls & denied` and `ls $(denied)` stayed
+    one segment that matched an allow rule while running the denied command.
+    """
+
+    @staticmethod
+    def _settings(tmp_path, allow, deny):
+        import json
+
+        path = tmp_path / "settings.json"
+        path.write_text(json.dumps({"permissions": {"allow": allow, "deny": deny}}))
+        return str(path)
+
+    @pytest.fixture
+    def rules(self, tmp_path, monkeypatch):
+        import onit.mcp.servers.tasks.os.bash.mcp_server as m
+
+        path = self._settings(
+            tmp_path, ["Bash(ls*)"], ["Bash(evilcmd*)"]
+        )
+        monkeypatch.setenv("ONIT_SETTINGS", path)
+        monkeypatch.setenv("ONIT_WEB_UI", "1")
+        monkeypatch.setattr(m, "SETTINGS_PATH", path)
+        monkeypatch.setattr(m, "_PERMISSIONS_CACHE", None)
+        return m
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "ls & evilcmd",
+            "ls |& evilcmd",
+            "ls $(evilcmd)",
+            "ls `evilcmd`",
+            "ls <(evilcmd)",
+            "ls >(evilcmd)",
+        ],
+    )
+    def test_a_denied_command_cannot_ride_along(self, rules, cmd):
+        d = rules._evaluate_permission_rules(cmd, frozenset(), None)
+        assert d.verdict == "deny", f"deny rule bypassed by {cmd!r}"
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["ls", "ls -la", "ls -la && ls -la", "ls > out.txt", "ls 2>&1"],
+    )
+    def test_ordinary_commands_still_pass(self, rules, cmd):
+        d = rules._evaluate_permission_rules(cmd, frozenset(), None)
+        assert d.verdict == "allow", f"{cmd!r} refused: {d.reason}"
+
+    def test_a_redirection_is_not_a_background_operator(self, rules):
+        """`ls 2>&1` is one command; splitting it produced the segment '1'."""
+        segs = rules._split_shell_segments("ls 2>&1")
+        assert "1" not in segs, segs
+        segs = rules._split_shell_segments("ls &> out.txt")
+        assert "out.txt" not in segs or "ls" in segs, segs
