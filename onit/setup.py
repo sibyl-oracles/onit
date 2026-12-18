@@ -58,6 +58,11 @@ OLLAMA_SECRET_KEY = "ollama_api_key"
 OLLAMA_EXTRA_SECRET_PREFIX = "ollama_api_key_"
 OLLAMA_MAX_KEYS = 5
 
+# Set when the endpoint editor stores the shared Ollama key during this run.
+# Only then may the Integrations section show it instead of asking: a key
+# that was already there is exactly the one a rerun is meant to change.
+_OLLAMA_KEY_ENTERED_THIS_RUN = False
+
 
 def ollama_secret_keys() -> list[str]:
     """Every Ollama key slot, in rotation order: primary first.
@@ -956,6 +961,12 @@ def _prompt_endpoint_key(host: str, previous_host: str | None, name: str | None 
             print(env_note)
     elif value:
         store_endpoint_key(host, value, name)
+        # An Ollama cloud endpoint's key is the same credential web search
+        # reads, so record that it was entered here: the Integrations
+        # section may then show it rather than ask for it a second time.
+        if is_ollama_cloud_host(host):
+            global _OLLAMA_KEY_ENTERED_THIS_RUN
+            _OLLAMA_KEY_ENTERED_THIS_RUN = True
 
 
 _OLLAMA_CLOUD_HOSTS = ("https://api.ollama.com", "https://ollama.com", "https://ollama.ai")
@@ -1385,13 +1396,21 @@ def _prompt_secrets(secrets: list, skip: set = ()) -> None:
 
 
 def _ollama_skip_set(config: dict) -> set:
-    """Secrets the endpoint editor already covered, for ``_prompt_secrets``.
+    """Secrets ``_prompt_secrets`` may show instead of asking for.
 
-    The Ollama key qualifies when an Ollama cloud endpoint is configured and
-    the key is set — entered there just now or stored by an earlier run. An
-    unset key is left to the Integrations section, which is then the only
-    place it is asked for.
+    The Ollama key qualifies only when the endpoint editor *just* stored it
+    for an Ollama cloud endpoint in this run — the one case where asking
+    again would be asking twice for a value the user typed a moment ago.
+
+    A key that was already stored by an earlier run does not qualify. It is
+    the case a user reruns setup to change: the shared key is what web
+    search reads, and it is the fallback for an Ollama cloud endpoint that
+    has no key of its own, so hiding it behind a status line left no way to
+    replace it from the wizard. The endpoint editor cannot stand in for it
+    either — it stores under the endpoint's URL, which is a different slot.
     """
+    if not _OLLAMA_KEY_ENTERED_THIS_RUN:
+        return set()
     entries = _endpoint_list(config) or _entries_from_host(config)
     if any(is_ollama_cloud_host(e.get("host", "")) for e in entries) and get_secret(
         OLLAMA_SECRET_KEY
@@ -1483,6 +1502,11 @@ def run_setup(show_only: bool = False):
     print("\n  OnIt Setup")
     print("  " + "─" * 50)
     print("  Press Enter to keep the current value; type '-' to clear it.")
+
+    # Per-run state: whether the endpoint editor stored the shared Ollama
+    # key, which decides if Integrations asks for it or shows it.
+    global _OLLAMA_KEY_ENTERED_THIS_RUN
+    _OLLAMA_KEY_ENTERED_THIS_RUN = False
 
     config = _load_config()
 

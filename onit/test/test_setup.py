@@ -891,31 +891,77 @@ class TestOllamaSharedKey:
 
 
 class TestIntegrationsSkip:
-    """The Integrations section shows, not asks, what the endpoint editor
-    already covered."""
+    """The Integrations section shows, not asks, only what the endpoint
+    editor stored *in this run*.
+
+    A key that was already there is the one a rerun exists to change, so it
+    is always asked for.
+    """
 
     @pytest.fixture(autouse=True)
     def _no_keychain(self, monkeypatch):
         self.store = _fake_keystore(monkeypatch)
+        monkeypatch.setattr(setup_mod, "_OLLAMA_KEY_ENTERED_THIS_RUN", False)
 
-    def test_the_ollama_key_is_skipped_when_an_ollama_endpoint_uses_it(self):
+    def test_the_ollama_key_is_skipped_when_entered_this_run(self, monkeypatch):
         cfg = {
             "serving": {"endpoints": [{"host": "https://api.ollama.com", "model": "glm-5.3:cloud"}]}
         }
         setup_mod.store_secret("ollama_api_key", "sk-ollama")
+        monkeypatch.setattr(setup_mod, "_OLLAMA_KEY_ENTERED_THIS_RUN", True)
         assert setup_mod._ollama_skip_set(cfg) == {"ollama_api_key"}
 
-    def test_an_unset_key_is_left_to_integrations(self):
+    def test_a_key_from_an_earlier_run_is_still_asked_for(self):
+        """The reported bug: a stored key hid the prompt, so it could not be
+        replaced from the wizard at all."""
         cfg = {"serving": {"endpoints": [{"host": "https://api.ollama.com"}]}}
-        assert setup_mod._ollama_skip_set(cfg) == set()
-
-    def test_no_ollama_endpoint_no_skip(self):
-        cfg = {"serving": {"endpoints": [{"host": "http://localhost:8000/v1"}]}}
         setup_mod.store_secret("ollama_api_key", "sk-ollama")
         assert setup_mod._ollama_skip_set(cfg) == set()
+
+    def test_an_unset_key_is_left_to_integrations(self, monkeypatch):
+        cfg = {"serving": {"endpoints": [{"host": "https://api.ollama.com"}]}}
+        monkeypatch.setattr(setup_mod, "_OLLAMA_KEY_ENTERED_THIS_RUN", True)
+        assert setup_mod._ollama_skip_set(cfg) == set()
+
+    def test_no_ollama_endpoint_no_skip(self, monkeypatch):
+        cfg = {"serving": {"endpoints": [{"host": "http://localhost:8000/v1"}]}}
+        setup_mod.store_secret("ollama_api_key", "sk-ollama")
+        monkeypatch.setattr(setup_mod, "_OLLAMA_KEY_ENTERED_THIS_RUN", True)
+        assert setup_mod._ollama_skip_set(cfg) == set()
+
+    def test_a_stored_key_can_be_replaced_from_integrations(self, monkeypatch):
+        """Entering a new key at the Integrations prompt overwrites the old."""
+        setup_mod.store_secret("ollama_api_key", "sk-old")
+        cfg = {"serving": {"endpoints": [{"host": "https://api.ollama.com"}]}}
+        monkeypatch.setattr(setup_mod.getpass, "getpass", lambda prompt="": "sk-new")
+        secrets = [s for s in setup_mod.INTEGRATION_SECRETS if s[0] == "ollama_api_key"]
+        setup_mod._prompt_secrets(secrets, skip=setup_mod._ollama_skip_set(cfg))
+        assert setup_mod.get_secret("ollama_api_key") == "sk-new"
+
+    def test_a_stored_key_can_be_cleared_from_integrations(self, monkeypatch):
+        setup_mod.store_secret("ollama_api_key", "sk-old")
+        cfg = {"serving": {"endpoints": [{"host": "https://api.ollama.com"}]}}
+        monkeypatch.setattr(setup_mod.getpass, "getpass", lambda prompt="": "-")
+        secrets = [s for s in setup_mod.INTEGRATION_SECRETS if s[0] == "ollama_api_key"]
+        setup_mod._prompt_secrets(secrets, skip=setup_mod._ollama_skip_set(cfg))
+        assert setup_mod.get_secret("ollama_api_key") is None
+
+    def test_entering_a_key_at_the_endpoint_prompt_marks_the_run(self, monkeypatch):
+        """The one case that still skips: the user typed it a moment ago."""
+        monkeypatch.setattr(setup_mod.getpass, "getpass", lambda prompt="": "sk-typed")
+        setup_mod._prompt_endpoint_key("https://api.ollama.com", None)
+        assert setup_mod._OLLAMA_KEY_ENTERED_THIS_RUN is True
+
+    def test_a_local_ollama_key_does_not_mark_the_run(self, monkeypatch):
+        """Local Ollama takes no key; a value typed there is not the shared
+        one web search reads, so Integrations must still ask."""
+        monkeypatch.setattr(setup_mod.getpass, "getpass", lambda prompt="": "sk-typed")
+        setup_mod._prompt_endpoint_key("http://localhost:11434/v1", None)
+        assert setup_mod._OLLAMA_KEY_ENTERED_THIS_RUN is False
 
     def test_skipped_secrets_are_shown_not_prompted(self, monkeypatch, capsys):
         setup_mod.store_secret("ollama_api_key", "sk-ollama")
+        monkeypatch.setattr(setup_mod, "_OLLAMA_KEY_ENTERED_THIS_RUN", True)
         cfg = {"serving": {"endpoints": [{"host": "https://api.ollama.com"}]}}
         prompts = []
 
