@@ -29,7 +29,9 @@ runtime — that is the point.
 """
 
 import os
+import shutil
 import sys
+from typing import Optional
 
 # ── Configuration (operator-set, read once) ─────────────────────────────────
 # Default thread cap: enough for real builds/tests, low enough that a few
@@ -76,6 +78,25 @@ ONIT_IONICE_ENV = "ONIT_IONICE"
 _IONICE_IDLE = 3
 _IONICE_BE_PRIORITY = 4
 _IONICE_CLASSES = {"idle": _IONICE_IDLE, "best-effort": 2, "off": 0}
+
+# ── I/O bandwidth ceiling for recursive scans ───────────────────────────────
+# ionice is a *priority*, not a ceiling: in the idle class a scan still gets
+# every spare byte, and on a quiet host that is the whole link. A recursive
+# grep over a fast local array or a network mount therefore runs at GB/s
+# while nothing else is asking -- and the moment something else does ask,
+# the scan has already filled page cache and the link. The only way to bound
+# it is a byte rate the kernel enforces per process.
+#
+# `pv -L` is the portable way to do that on a pipeline: it sits between the
+# producer and grep and sleeps to hold the rate. It needs pv(1) installed;
+# when it is missing the scan runs uncapped rather than failing (a missing
+# optional tool must not break search), and the caller can see that in the
+# returned `io_cap` field.
+#
+# 0 = no cap. Default 50 MB/s: fast enough that a 1 GB text tree finishes in
+# ~20s, slow enough that a runaway scan cannot saturate a link or an array.
+DEFAULT_MAX_SCAN_MBPS = 50
+ONIT_MAX_SCAN_MBPS_ENV = "ONIT_MAX_SCAN_MBPS"
 
 
 def _read_ionice_class() -> int:
@@ -224,3 +245,76 @@ def _ionice_prefix() -> str:
     if not IONICE_CLASS:
         return ""
     return f"ionice -c{IONICE_CLASS} "
+
+
+def max_scan_mbps() -> int:
+    """Resolve ONIT_MAX_SCAN_MBPS to a byte rate in MB/s, 0 = uncapped.
+
+    ``off``/``0``/``none`` disables the cap; a positive integer is the
+    ceiling. Anything unparseable falls back to the default rather than
+    silently uncapping, because the failure mode of "no cap" is the one this
+    guard exists to prevent.
+    """
+    raw = os.environ.get(ONIT_MAX_SCAN_MBPS_ENV, "").strip().lower()
+    if not raw:
+        return DEFAULT_MAX_SCAN_MBPS
+    if raw in {"off", "none", "0", "unlimited"}:
+        return 0
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return DEFAULT_MAX_SCAN_MBPS
+
+
+def pv_available() -> bool:
+    """True when pv(1) is on PATH, i.e. a byte-rate cap can be enforced."""
+    return shutil.which("pv") is not None
+
+
+def rate_limit_rate(mbps: Optional[int] = None) -> int:
+    """The effective byte rate in MB/s, 0 when no cap can be enforced.
+
+    Single source of truth for both the shell prefix and the pv argv the
+    scan guard builds, so the two can never disagree about the number.
+    """
+    rate = max_scan_mbps() if mbps is None else mbps
+    if rate <= 0 or sys.platform == "win32" or not pv_available():
+        return 0
+    return rate
+
+
+def rate_limit_prefix(mbps: Optional[int] = None) -> str:
+    """``pv -q -L <n>m | `` for a pipeline, or '' when no cap applies.
+
+    Inserted between a producer and its consumer::
+
+        find ... -print0 | pv -q -L 50m | xargs -0 grep -I ...
+
+    ``-q`` silences pv's progress bar (it would otherwise write to stderr on
+    every scan and land in the transcript). Returns '' when the cap is off,
+    when pv is not installed, or on Windows -- callers then run uncapped and
+    report that, rather than failing the search over a missing helper.
+    """
+    rate = rate_limit_rate(mbps)
+    if rate <= 0:
+        return ""
+    return f"pv -q -L {rate}m | "
+
+
+def scan_io_cap(mbps: Optional[int] = None) -> dict:
+    """Describe the I/O cap in effect, for the tool result.
+
+    A scan that reports ``{"mbps": 50, "enforced": true}`` tells the model
+    (and the transcript) that the rate was bounded; ``enforced: false`` with
+    a reason says the scan ran uncapped and why, which is the difference
+    between "this was slow on purpose" and "this was slow and nobody knows
+    why".
+    """
+    rate = max_scan_mbps() if mbps is None else mbps
+    if rate <= 0:
+        return {"mbps": 0, "enforced": False, "reason": "disabled by ONIT_MAX_SCAN_MBPS"}
+    if sys.platform == "win32":
+        return {"mbps": rate, "enforced": False, "reason": "no pv(1) on Windows"}
+    if not pv_available():
+        return {"mbps": rate, "enforced": False, "reason": "pv(1) not installed"}
+    return {"mbps": rate, "enforced": True}
