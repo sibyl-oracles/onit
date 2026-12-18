@@ -1676,26 +1676,41 @@ def _evaluate_command_paths(check_command: str, base: str | None, ask_scope: fro
         os.path.normpath(os.path.dirname(target_env_bin)) if target_env_bin else None
     )
 
+    def _within(norm: str, root: str) -> bool:
+        """True when ``norm`` is ``root`` itself or sits under it.
+
+        A bare startswith is not containment: with root /data/app it accepts
+        /data/app-evil and /data/app2, which are siblings, not children.  The
+        separator has to be part of the test.
+        """
+        if not root:
+            return False
+        if norm == root:
+            return True
+        return norm.startswith(root.rstrip(os.sep) + os.sep)
+
     def _is_allowed_path(p: str) -> bool:
         """Check if a path is within allowed directories or is a standard tool path."""
-        norm = os.path.normpath(p)
+        # realpath resolves "..", "." and symlinks before the containment
+        # test, so /jail/../jail-evil cannot pass as /jail/... .
+        norm = os.path.realpath(p)
         if IS_WINDOWS:
             norm_lower = norm.lower()
-            if norm_lower.startswith(abs_data_lower):
+            if _within(norm_lower, abs_data_lower):
                 return True
-            if abs_docs_lower and norm_lower.startswith(abs_docs_lower):
+            if abs_docs_lower and _within(norm_lower, abs_docs_lower):
                 return True
         else:
-            if norm.startswith(abs_data):
+            if _within(norm, abs_data):
                 return True
-            if abs_docs and norm.startswith(abs_docs):
+            if abs_docs and _within(norm, abs_docs):
                 return True
         # Roots a person approved for this session, earlier in this run.
         for root in granted_roots:
-            if norm == root or norm.startswith(root.rstrip(os.sep) + os.sep):
+            if _within(norm, root):
                 return True
         # Allow the target conda env (bin/, lib/, share/, etc.)
-        if target_env_prefix and norm.startswith(target_env_prefix):
+        if target_env_prefix and _within(norm, target_env_prefix):
             return True
         # Allow standard Unix tool/device paths (check against original path
         # since os.path.normpath on Windows converts /usr/bin to \usr\bin)
