@@ -293,8 +293,7 @@ class TestCredentialShapesBeyondApiKeys:
                 "private_key",
             ),
             (
-                "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbn\n"
-                "-----END OPENSSH PRIVATE KEY-----",
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbn\n-----END OPENSSH PRIVATE KEY-----",
                 "private_key",
             ),
             ("mongodb://user:pass@host/db", "url_credentials"),

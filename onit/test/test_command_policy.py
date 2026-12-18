@@ -625,9 +625,7 @@ class TestPermissionRuleSegmentation:
     def rules(self, tmp_path, monkeypatch):
         import onit.mcp.servers.tasks.os.bash.mcp_server as m
 
-        path = self._settings(
-            tmp_path, ["Bash(ls*)"], ["Bash(evilcmd*)"]
-        )
+        path = self._settings(tmp_path, ["Bash(ls*)"], ["Bash(evilcmd*)"])
         monkeypatch.setenv("ONIT_SETTINGS", path)
         monkeypatch.setenv("ONIT_WEB_UI", "1")
         monkeypatch.setattr(m, "SETTINGS_PATH", path)
