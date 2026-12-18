@@ -425,3 +425,64 @@ class TestShellLongFormCommandFlag:
     def test_a_dynamic_payload_is_refused_under_both_spellings(self):
         blocked("bash -c 'evilcmd $HOME'")
         blocked("bash --command 'evilcmd $HOME'")
+
+
+# ── Regression: chmod setuid/setgid ──────────────────────────────────────────
+
+
+class TestSetuidChmod:
+    """`chmod 4755` was allowed; only the symbolic `u+s` form was refused.
+
+    The rule was `\\bchmod\\s+[0-7]*s`, which needs a literal "s" after the
+    mode.  The octal spelling carries the special bits in the LEADING digit
+    (4 setuid, 2 setgid, 1 sticky), so no octal mode ever contains an "s" and
+    every one of them passed.  chmod is on the default allowlist, so this was
+    a plain route to a setuid binary inside the jail.
+    """
+
+    @staticmethod
+    def _reason(cmd, base=None):
+        import onit.mcp.servers.tasks.os.bash.mcp_server as m
+
+        return m._validate_bash_command(cmd, base)
+
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            "4755",  # setuid
+            "2755",  # setgid
+            "6755",  # setuid + setgid
+            "7777",  # setuid + setgid + sticky
+            "04755",  # leading zero
+            "u+s",
+            "g+s",
+            "+s",
+            "a+s",
+            "ug+s",
+        ],
+    )
+    def test_setuid_modes_are_refused(self, mode, tmp_path):
+        reason = self._reason(f"chmod {mode} {tmp_path}/x", str(tmp_path))
+        assert reason is not None, f"chmod {mode} was allowed"
+        assert "setuid" in reason.lower(), reason
+
+    @pytest.mark.parametrize("mode", ["755", "644", "0755", "600", "1777"])
+    def test_ordinary_modes_are_not_refused_as_setuid(self, mode, tmp_path):
+        """The fix must not refuse the modes chmod exists for.
+
+        1777 is the sticky bit alone: the leading digit 1 sets neither the
+        setuid (4) nor the setgid (2) bit, so it is not a setuid chmod.
+        """
+        reason = self._reason(f"chmod {mode} {tmp_path}/x", str(tmp_path))
+        assert reason is None or "setuid" not in reason.lower(), reason
+
+    def test_recursive_setuid_is_refused(self, tmp_path):
+        for flag in ("-R", "--recursive"):
+            reason = self._reason(f"chmod {flag} 4755 {tmp_path}/x", str(tmp_path))
+            assert reason is not None, f"chmod {flag} 4755 was allowed"
+            assert "setuid" in reason.lower(), reason
+
+    def test_a_setuid_chmod_anywhere_in_the_line_is_found(self, tmp_path):
+        reason = self._reason(f"chmod 755 {tmp_path}/a && chmod 4755 {tmp_path}/b", str(tmp_path))
+        assert reason is not None
+        assert "setuid" in reason.lower(), reason
