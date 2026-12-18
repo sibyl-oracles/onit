@@ -1056,7 +1056,19 @@ _PERMISSION_RULE_RE = re.compile(r"^Bash\((.*)\)$", re.DOTALL)
 # embedded in a chain (e.g. "ls && sudo rm") is still caught. Naive with
 # respect to quoting — a quoted "&&" splits too — which can only over-block,
 # never under-block a deny rule.
-_SHELL_SEQUENCE_RE = re.compile(r"\|\||&&|[;|\n]")
+#
+# The operators have to be complete.  A bare "&" backgrounds a command just
+# as ";" sequences one, and "|&" is a pipe; matching only "|" left
+# "ls & denied" as a single segment that matched an allow rule.  Command
+# substitution is a command position too: "$(denied)" and "`denied`" run
+# their contents, so the delimiters split as well.
+_SHELL_SEQUENCE_RE = re.compile(r"\|\||&&|\|&|[;|\n]|\$\(|`|\(|\)|<\(|>\(")
+
+# A bare "&" backgrounds a command, but ">&", "&>" and "&>>" are redirections
+# and must not split: `ls 2>&1` is one command, and splitting it produced the
+# segment "1", which matches no allow rule and refused a perfectly ordinary
+# line.  The lookarounds keep the redirection forms intact.
+_BACKGROUND_RE = re.compile(r"(?<![>&])&(?![>&])")
 
 
 def _settings_path() -> str:
@@ -1146,11 +1158,15 @@ def _normalize_segment(seg: str) -> str:
 
 
 def _split_shell_segments(command: str) -> list[str]:
-    """Split a command on sequencing operators (&&, ||, ;, |, newline) and
-    normalize each segment. The full command is included as the first segment
-    so patterns that span operators can still match."""
+    """Split a command on sequencing operators (&&, ||, ;, |, |&, &, newline,
+    command substitution) and normalize each segment. The full command is
+    included as the first segment so patterns that span operators can still
+    match."""
     segments = [command.strip()]
-    for seg in _SHELL_SEQUENCE_RE.split(command):
+    parts: list[str] = []
+    for chunk in _SHELL_SEQUENCE_RE.split(command):
+        parts.extend(_BACKGROUND_RE.split(chunk))
+    for seg in parts:
         seg = _normalize_segment(seg.strip())
         if seg and seg not in segments:
             segments.append(seg)
