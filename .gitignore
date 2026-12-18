@@ -74,3 +74,21 @@ data/
 
 # SwiftPM / Xcode build output
 .build/
+
+# Weekly-digest scratch output.  Research artifacts written by the
+# cybersecurity / robotics / speech digest runs, not onit source.  They live
+# beside the repo because that is where the runs happen; they must not be
+# committed.  `git add -A` swept them in once (5c4d23b) — this is the guard.
+2026-W*.md
+w50_*.txt
+w50_*.json
+slack_resource_mgmt.md
+
+# Sibling checkouts of other projects, cloned inside this directory.  They are
+# their own git repos with their own remotes; without a .gitmodules entry git
+# records them as bare gitlinks (mode 160000), which clone as broken
+# submodules.  Same `git add -A` incident.  If one of these ever becomes a real
+# submodule, add .gitmodules and negate the entry here.
+/autonomous-robots/
+/cybersecurity-ai-weekly/
+/speech-weekly/
