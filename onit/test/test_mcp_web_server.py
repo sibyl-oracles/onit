@@ -594,3 +594,93 @@ class TestWeatherSuccess:
             ):
                 out = json.loads(web._get_weather_impl(place="P"))
         assert "SECRETKEY" not in json.dumps(out)
+
+
+# ── unbounded download / read (regression) ───────────────────────────────────
+
+
+class TestDownloadSizeCap:
+    """MAX_SIZE must bound what lands on disk, not just what a header claims.
+
+    The Content-Length pre-check is advisory: a chunked response, or any server
+    that simply omits the header, skipped it entirely and the write loop copied
+    every byte the peer sent.  A model-supplied URL could therefore fill the
+    disk.  The cap has to be enforced inside the loop.
+    """
+
+    def _resp(self, chunks, headers=None):
+        r = MagicMock()
+        r.headers = headers if headers is not None else {"Content-Type": "image/png"}
+        r.iter_content.return_value = chunks
+        r.raise_for_status.return_value = None
+        return r
+
+    def test_chunked_body_without_content_length_is_capped(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(web, "MAX_SIZE", 100)
+        # 10 chunks of 50 bytes = 500 bytes, no Content-Length header.
+        chunks = [b"x" * 50 for _ in range(10)]
+        with patch.object(web, "safe_fetch", return_value=self._resp(chunks)):
+            out = web._download_file("https://x.com/a.png", str(tmp_path))
+        assert "error" in out
+        assert "too large" in out["error"].lower()
+        # Nothing oversized may be left behind.
+        for name in os.listdir(str(tmp_path)):
+            full = os.path.join(str(tmp_path), name)
+            if os.path.isfile(full):
+                assert os.path.getsize(full) <= 100
+
+    def test_lying_content_length_is_still_capped(self, tmp_path, monkeypatch):
+        """A small Content-Length header must not license a large body."""
+        monkeypatch.setattr(web, "MAX_SIZE", 100)
+        chunks = [b"x" * 50 for _ in range(10)]
+        with patch.object(
+            web, "safe_fetch", return_value=self._resp(chunks, headers={"Content-Length": "10"})
+        ):
+            out = web._download_file("https://x.com/a.png", str(tmp_path))
+        assert "error" in out
+        for name in os.listdir(str(tmp_path)):
+            full = os.path.join(str(tmp_path), name)
+            if os.path.isfile(full):
+                assert os.path.getsize(full) <= 100
+
+    def test_a_body_at_the_cap_still_succeeds(self, tmp_path, monkeypatch):
+        """The cap must not reject a legitimate file that fits."""
+        monkeypatch.setattr(web, "MAX_SIZE", 100)
+        chunks = [b"x" * 50, b"y" * 50]
+        with patch.object(web, "safe_fetch", return_value=self._resp(chunks)):
+            out = web._download_file("https://x.com/a.png", str(tmp_path))
+        assert "error" not in out
+        assert out["size_bytes"] == 100
+
+
+class TestReadPdfSizeCap:
+    """_read_pdf buffers the whole body in memory before parsing it."""
+
+    def _resp(self, body, headers=None):
+        r = MagicMock()
+        r.headers = headers if headers is not None else {}
+        r.content = body
+        # _read_pdf streams now, so the fake must yield chunks too; a bare
+        # MagicMock returns an empty iterator and the body is never read.
+        r.iter_content.return_value = [body] if body else []
+        r.raise_for_status.return_value = None
+        return r
+
+    def test_oversized_pdf_is_refused_before_parsing(self, monkeypatch):
+        monkeypatch.setattr(web, "MAX_SIZE", 100)
+        body = b"%PDF-1.4" + b"x" * 500
+        with patch.object(web, "safe_fetch", return_value=self._resp(body)):
+            with patch("pypdf.PdfReader") as reader:
+                out = web._read_pdf("https://x.com/a.pdf")
+        assert "too large" in out.lower()
+        reader.assert_not_called()
+
+    def test_oversized_content_length_is_refused(self, monkeypatch):
+        monkeypatch.setattr(web, "MAX_SIZE", 100)
+        with patch.object(
+            web, "safe_fetch", return_value=self._resp(b"", headers={"Content-Length": str(10**9)})
+        ):
+            with patch("pypdf.PdfReader") as reader:
+                out = web._read_pdf("https://x.com/a.pdf")
+        assert "too large" in out.lower()
+        reader.assert_not_called()

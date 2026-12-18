@@ -207,19 +207,32 @@ def _read_pdf(url: str) -> str:
     """Extract text content from a PDF URL."""
     try:
         assert_public_url(url)
-        response = safe_fetch("GET", url, timeout=READ_TIMEOUT)
+        response = safe_fetch("GET", url, timeout=READ_TIMEOUT, stream=True)
         response.raise_for_status()
 
-        # Verify download is complete if Content-Length was provided
+        # Refuse before buffering.  response.content would pull the whole body
+        # into memory first, so a large PDF (or a hostile endpoint) could
+        # exhaust it before any size check ran.
         expected = response.headers.get("Content-Length")
-        if expected and len(response.content) < int(expected):
-            return (
-                f"Error reading PDF: incomplete download ({len(response.content)}/{expected} bytes)"
-            )
+        if expected and int(expected) > MAX_SIZE:
+            return f"Error reading PDF: file too large ({expected} bytes)"
+
+        body = bytearray()
+        for chunk in response.iter_content(chunk_size=8192):
+            if not chunk:
+                continue
+            body.extend(chunk)
+            if len(body) > MAX_SIZE:
+                return f"Error reading PDF: file too large (exceeded {MAX_SIZE} bytes)"
+        body = bytes(body)
+
+        # Verify download is complete if Content-Length was provided
+        if expected and len(body) < int(expected):
+            return f"Error reading PDF: incomplete download ({len(body)}/{expected} bytes)"
 
         from pypdf import PdfReader
 
-        pdf_file = BytesIO(response.content)
+        pdf_file = BytesIO(body)
         reader = PdfReader(pdf_file)
         text = "\n".join(page.extract_text() or "" for page in reader.pages)
         return text.strip()[:24000]
@@ -398,13 +411,24 @@ def _download_file(url: str, output_dir: str, timeout: int = 30) -> dict:
         if content_length and int(content_length) > MAX_SIZE:
             return {"error": f"File too large: {content_length} bytes"}
 
-        # Write to file with owner-only permissions
+        # Write to file with owner-only permissions.
+        #
+        # The Content-Length check above is advisory: a chunked response, or a
+        # server that omits the header, skips it entirely.  The cap has to be
+        # enforced on the bytes actually received, or a model-supplied URL can
+        # fill the disk.  Stop at MAX_SIZE and discard the partial file.
         fd = os.open(filepath, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         bytes_written = 0
         with os.fdopen(fd, "wb") as f:
             for chunk in response.iter_content(chunk_size=8192):
-                f.write(chunk)
+                if not chunk:
+                    continue
                 bytes_written += len(chunk)
+                if bytes_written > MAX_SIZE:
+                    f.close()
+                    os.unlink(filepath)
+                    return {"url": url, "error": f"File too large: exceeded {MAX_SIZE} bytes"}
+                f.write(chunk)
 
         # Verify complete download if Content-Length was provided
         if content_length and bytes_written < int(content_length):
