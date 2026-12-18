@@ -356,7 +356,7 @@ def get_file_content(file_path: str) -> tuple[str, str]:
 #      slowed the whole host). nice/ionice cannot throttle that, so the scan
 #      is refused unless the caller narrows the path or opts in.
 from onit.mcp.servers.tasks.fs_guard import network_scan_refusal
-from onit.mcp.servers.tasks.resource_guard import nice_prefix
+from onit.mcp.servers.tasks.resource_guard import nice_prefix, rate_limit_prefix, scan_io_cap
 from onit.mcp.servers.tasks.scan_guard import grep_binary_flags
 
 HARD_RESULT_CAP = 500
@@ -444,10 +444,14 @@ def search_directory_impl(
         grep_flags = "".join(
             dict.fromkeys(["n", *binary_flags, "E", "H"] + ([] if case_sensitive else ["i"]))
         )
+        # The limiter sits between find and grep: find's -print0 stream is
+        # what carries the file *names*, so capping it bounds how fast grep
+        # is fed, and grep's back-pressure bounds the reads. Without it a
+        # text tree streams at whatever the device or link allows.
         cmd = (
             f"{nice_prefix('find .')} \\( {prune} \\) -prune -o -type f "
             f"-size -{GREP_MAX_FILE_MB}M -name {shlex.quote(file_pattern)} -print0 "
-            f"| xargs -0 grep -{grep_flags} "
+            f"| {rate_limit_prefix()}xargs -0 grep -{grep_flags} "
             f"-- {shlex.quote(pattern)} 2>/dev/null "
             f"| head -n {max_results}"
         )
@@ -499,6 +503,9 @@ def search_directory_impl(
                 "directory": dir_path,
                 "file_pattern": file_pattern,
                 "truncated": len(results) >= max_results,
+                # Say whether the read rate was actually bounded: a scan that
+                # ran uncapped (no pv) should not look like one that was.
+                "io_cap": scan_io_cap(),
                 "status": "success",
             }
         )

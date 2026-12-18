@@ -85,6 +85,9 @@ from onit.mcp.servers.tasks.os.bash.command_policy import (
     installs_sealed as _installs_sealed,
 )
 from onit.mcp.servers.tasks.scan_guard import force_binary_skip as _force_binary_skip
+from onit.mcp.servers.tasks.scan_guard import (
+    rate_limit_recursive_grep as _rate_limit_recursive_grep,
+)
 from onit.lib.secrets import mask_output as _mask_output
 from onit.mcp.servers.tasks.os.bash.approvals import (
     BROKER as _APPROVALS,
@@ -1906,6 +1909,10 @@ async def bash(
         # approved is the command that was judged -- only the binary policy
         # changes. An explicit -a/--text is left alone.
         command = _force_binary_skip(command)
+        # Then bound the read rate: -I stops grep reading binaries, but a
+        # tree of text still streams at GB/s. The limiter is a pipeline
+        # stage, so it is added after the gate for the same reason.
+        command = _rate_limit_recursive_grep(command)
 
         # Execute command with streaming output via ctx.log()
         result = await _exec_shell_streaming(command, work_dir, timeout, ctx=ctx, base=base)
@@ -3016,6 +3023,7 @@ def _run_command(
         # Same binary-skip policy as the bash tool: a recursive grep here is
         # the server's own pipeline, but the rule is the same one place.
         command = _force_binary_skip(command)
+        command = _rate_limit_recursive_grep(command)
 
         result = _exec_shell(command, work_dir, timeout, base=base)
 

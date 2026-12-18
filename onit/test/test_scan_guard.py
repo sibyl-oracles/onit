@@ -148,3 +148,136 @@ class TestFindFilesPipeline:
         assert "-prune" in cmd
         assert "node_modules" in cmd
         assert "__pycache__" in cmd
+
+
+# ── byte-rate ceiling ───────────────────────────────────────────────────────
+
+
+class TestRateLimit:
+    """The I/O cap: a pv stage that bounds how fast a scan may read."""
+
+    def _with_pv(self, monkeypatch, rate=50):
+        from onit.mcp.servers.tasks import resource_guard
+
+        monkeypatch.setattr(resource_guard, "pv_available", lambda: True)
+        monkeypatch.setattr(resource_guard, "rate_limit_rate", lambda mbps=None: rate)
+
+    def test_recursive_grep_gets_a_limiter(self, monkeypatch):
+        self._with_pv(monkeypatch)
+        out = scan_guard.rate_limit_recursive_grep("grep -rln armab_init /home")
+        assert "| pv -q -L 50m |" in out
+        assert out.startswith("grep -rln armab_init /home")
+
+    def test_result_cap_is_added_when_absent(self, monkeypatch):
+        self._with_pv(monkeypatch)
+        out = scan_guard.rate_limit_recursive_grep("grep -rln x /home")
+        assert out.endswith("| head -n 500")
+
+    def test_caller_head_is_kept_and_not_doubled(self, monkeypatch):
+        self._with_pv(monkeypatch)
+        out = scan_guard.rate_limit_recursive_grep("grep -rln x /home | head -n 20")
+        assert out.count("head") == 1
+        assert "head -n 20" in out
+
+    def test_non_recursive_grep_is_untouched(self, monkeypatch):
+        self._with_pv(monkeypatch)
+        cmd = "grep needle file.txt"
+        assert scan_guard.rate_limit_recursive_grep(cmd) == cmd
+
+    def test_unrelated_command_is_untouched(self, monkeypatch):
+        self._with_pv(monkeypatch)
+        cmd = "ls -la /home"
+        assert scan_guard.rate_limit_recursive_grep(cmd) == cmd
+
+    def test_existing_limiter_is_not_doubled(self, monkeypatch):
+        self._with_pv(monkeypatch)
+        cmd = "grep -rln x . | pv -L 10m | head"
+        assert scan_guard.rate_limit_recursive_grep(cmd) == cmd
+
+    def test_no_pv_means_no_rewrite(self, monkeypatch):
+        from onit.mcp.servers.tasks import resource_guard
+
+        monkeypatch.setattr(resource_guard, "pv_available", lambda: False)
+        cmd = "grep -rln x /home"
+        assert scan_guard.rate_limit_recursive_grep(cmd) == cmd
+
+    def test_rate_zero_disables_the_cap(self, monkeypatch):
+        self._with_pv(monkeypatch, rate=0)
+        cmd = "grep -rln x /home"
+        assert scan_guard.rate_limit_recursive_grep(cmd) == cmd
+
+    def test_wrapped_grep_is_still_recognised(self, monkeypatch):
+        self._with_pv(monkeypatch)
+        out = scan_guard.rate_limit_recursive_grep("nice -n 10 grep -rn foo .")
+        assert "| pv -q -L 50m |" in out
+
+
+class TestScanIoCapReporting:
+    def test_reports_enforced_when_pv_present(self, monkeypatch):
+        from onit.mcp.servers.tasks import resource_guard
+
+        monkeypatch.setattr(resource_guard, "pv_available", lambda: True)
+        assert resource_guard.scan_io_cap()["enforced"] is True
+
+    def test_reports_reason_when_pv_missing(self, monkeypatch):
+        from onit.mcp.servers.tasks import resource_guard
+
+        monkeypatch.setattr(resource_guard, "pv_available", lambda: False)
+        cap = resource_guard.scan_io_cap()
+        assert cap["enforced"] is False
+        assert "pv" in cap["reason"]
+
+    def test_env_off_disables(self, monkeypatch):
+        from onit.mcp.servers.tasks import resource_guard
+
+        monkeypatch.setenv("ONIT_MAX_SCAN_MBPS", "off")
+        assert resource_guard.max_scan_mbps() == 0
+
+    def test_env_value_is_honoured(self, monkeypatch):
+        from onit.mcp.servers.tasks import resource_guard
+
+        monkeypatch.setenv("ONIT_MAX_SCAN_MBPS", "12")
+        assert resource_guard.max_scan_mbps() == 12
+
+    def test_garbage_env_falls_back_to_default(self, monkeypatch):
+        from onit.mcp.servers.tasks import resource_guard
+
+        monkeypatch.setenv("ONIT_MAX_SCAN_MBPS", "fast")
+        assert resource_guard.max_scan_mbps() == resource_guard.DEFAULT_MAX_SCAN_MBPS
+
+
+class TestSearchDirectoryRateLimit:
+    def test_pipeline_carries_the_limiter(self, tmp_path, monkeypatch):
+        from onit.mcp.servers.tasks import resource_guard
+
+        monkeypatch.setattr(resource_guard, "pv_available", lambda: True)
+        seen = []
+        search_directory_impl(
+            directory=str(tmp_path),
+            pattern="needle",
+            file_pattern="*",
+            case_sensitive=True,
+            include_hidden=False,
+            max_results=10,
+            validate_dir_path=lambda p: p,
+            run_command=_capture_run(seen),
+        )
+        assert "| pv -q -L 50m | xargs -0 grep" in seen[0]
+
+    def test_result_reports_the_cap(self, tmp_path, monkeypatch):
+        import json
+
+        from onit.mcp.servers.tasks import resource_guard
+
+        monkeypatch.setattr(resource_guard, "pv_available", lambda: True)
+        out = search_directory_impl(
+            directory=str(tmp_path),
+            pattern="needle",
+            file_pattern="*",
+            case_sensitive=True,
+            include_hidden=False,
+            max_results=10,
+            validate_dir_path=lambda p: p,
+            run_command=_capture_run([]),
+        )
+        assert json.loads(out)["io_cap"]["enforced"] is True

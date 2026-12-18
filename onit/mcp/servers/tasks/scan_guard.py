@@ -227,3 +227,87 @@ def _needs_quote(token: str) -> bool:
     if token in _SEPARATORS:
         return False
     return any(c in token for c in " \t\n\"'$`\\*?[]{}()<>|&;!~#")
+
+
+# ── Byte-rate ceiling for recursive scans ───────────────────────────────────
+# `-I` stops grep *reading* binaries, but a tree of real text still streams
+# every byte, and a recursive grep over a fast array or an NFS mount does it
+# at GB/s. nice/ionice do not bound that: they set priority, and on a quiet
+# host the scan gets every spare byte. The bound has to be a byte rate.
+#
+# The rewrite is a pipeline, not a flag: grep has no rate limit, so the
+# producer's output is routed through `pv -L <n>m` before it reaches grep.
+# For a recursive grep the producer is grep itself, so the shape is
+# `grep -r ... | pv -q -L 50m | head -n <cap>`: grep's output is tiny (one
+# line per match), so what this actually bounds is *how fast grep is allowed
+# to emit*, which in turn back-pressures its reads. It is a real ceiling on
+# the scan's read rate, and it costs one extra process.
+#
+# Deliberate limits:
+#   * Only recursive greps are wrapped. A bounded `grep x file` is not the
+#     problem this guard exists for.
+#   * A command that already contains `pv` is left alone -- the caller has
+#     chosen a rate, and doubling the limiter would halve it.
+#   * When pv(1) is absent (or on Windows) the command is returned unchanged
+#     and the caller reports `io_cap.enforced = false`. A missing optional
+#     helper must not break search.
+_RATE_LIMIT_RESULT_CAP = 500
+
+
+def _already_rate_limited(command: str) -> bool:
+    return any(tok.rsplit("/", 1)[-1] == "pv" for tok in command.replace("|", " | ").split())
+
+
+def rate_limit_recursive_grep(command: str) -> str:
+    """Route a recursive grep's output through `pv -L <n>m`, or return it as is.
+
+    Applied after :func:`force_binary_skip`, so the grep it wraps already
+    carries ``-I``. Returns ``command`` unchanged when no cap applies, when
+    pv is unavailable, or when the line already contains a limiter.
+    """
+    from onit.mcp.servers.tasks.resource_guard import rate_limit_rate
+
+    rate = rate_limit_rate()
+    if rate <= 0 or _already_rate_limited(command):
+        return command
+
+    segments = _split_segments(command)
+    if not segments:
+        return command
+
+    # Find the recursive grep segment and the last segment of the pipeline it
+    # feeds (a `| head` the caller wrote, or nothing).
+    grep_at = None
+    for i, segment in enumerate(segments):
+        if isinstance(segment, str):
+            continue
+        _, rest = _strip_wrappers(segment)
+        if not rest:
+            continue
+        exe = rest[0].rsplit("/", 1)[-1]
+        if exe in {"grep", "egrep", "fgrep"} and _is_recursive_grep(rest[1:]):
+            grep_at = i
+            break
+    if grep_at is None:
+        return command
+
+    # Everything after the grep segment up to the next separator is the rest
+    # of its pipeline; the limiter goes immediately after the grep segment.
+    insert_at = grep_at + 1
+    tail = segments[insert_at:]
+    # If the caller already pipes into head, keep their cap; otherwise add one
+    # so a broad pattern cannot stream forever through the limiter.
+    has_head = any(
+        isinstance(seg, list) and seg and seg[0].rsplit("/", 1)[-1] == "head" for seg in tail
+    )
+    limiter = ["pv", "-q", "-L", f"{rate}m"]
+    new_segments = segments[:insert_at] + ["|", limiter] + segments[insert_at:]
+    if not has_head:
+        new_segments += ["|", ["head", "-n", str(_RATE_LIMIT_RESULT_CAP)]]
+
+    return " ".join(
+        seg
+        if isinstance(seg, str)
+        else " ".join(shlex.quote(tok) if _needs_quote(tok) else tok for tok in seg)
+        for seg in new_segments
+    )
