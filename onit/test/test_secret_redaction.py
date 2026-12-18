@@ -21,6 +21,7 @@ lands on disk in the first place.
 
 import json
 
+import pytest
 
 from onit.lib.secrets import contains_secret, redact
 
@@ -268,3 +269,74 @@ class TestMaskEnvSecrets:
         masked = mask_output(stdout.strip(), env)
         assert FAKE_GITHUB_TOKEN not in masked
         assert "[MASKED:GH_TOKEN]" in masked
+
+
+# ── Regression: credential shapes that reached a transcript unredacted ───────
+
+
+class TestCredentialShapesBeyondApiKeys:
+    """The pattern list knew API keys and missed the rest of a transcript.
+
+    A saved chat holds whatever the model printed, and the things that leak
+    there are not all shaped like `sk-...`: a private key pasted into a task,
+    a connection string in a traceback, a provider token from a tool's own
+    output.  Each case below is a credential that was written to disk
+    verbatim before these patterns existed.
+    """
+
+    @pytest.mark.parametrize(
+        "text,label",
+        [
+            ("Authorization: Basic YWJjZGVmZ2hpamtsbW5vcA==", "basic_auth"),
+            (
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+                "private_key",
+            ),
+            (
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbn\n"
+                "-----END OPENSSH PRIVATE KEY-----",
+                "private_key",
+            ),
+            ("mongodb://user:pass@host/db", "url_credentials"),
+            ("postgres://user:pass@host/db", "url_credentials"),
+            ("mysql://user:pass@host/db", "url_credentials"),
+            ("redis://:pass@host:6379", "url_credentials"),
+            ("https://user:pass@host/path", "url_credentials"),
+            ("sk_live_" + "a" * 30, "stripe"),
+            ("rk_live_" + "a" * 30, "stripe"),
+            ("SG." + "a" * 30 + "." + "b" * 30, "sendgrid"),
+            ("npm_" + "a" * 36, "npm"),
+            ("pypi-AgEIcHlwaS5vcmc" + "a" * 30, "pypi"),
+            ("dckr_pat_" + "a" * 30, "docker"),
+            ("doo_v1_" + "a" * 40, "digitalocean"),
+            ("lin_api_" + "a" * 30, "linear"),
+            ("shpat_" + "a" * 30, "shopify"),
+            ("sq0atp-" + "a" * 22, "square"),
+            ("AccountKey=" + "a" * 60, "azure_key"),
+            ("DefaultEndpointsProtocol=https;AccountKey=" + "a" * 60, "azure_key"),
+        ],
+    )
+    def test_the_credential_is_redacted(self, text, label):
+        out = redact(text)
+        assert out != text, f"not redacted: {text[:50]!r}"
+        # The catch-all may claim a match before the specific pattern does;
+        # either label is a correct redaction.
+        assert f"[REDACTED:{label}]" in out or "[REDACTED:key_value]" in out, out
+
+    def test_a_private_key_block_is_removed_whole(self):
+        """The body is the secret; leaving it behind is the same as no fix."""
+        body = "MIIEowIBAAKCAQEA" + "x" * 40
+        text = f"-----BEGIN RSA PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----"
+        out = redact(text)
+        assert body not in out
+        assert "PRIVATE KEY" not in out
+
+    def test_ordinary_text_is_not_redacted(self):
+        """A false positive costs a placeholder, but not on every URL."""
+        for text in (
+            "see https://example.com/docs for details",
+            "git@github.com:owner/repo.git",
+            "ssh-rsa AAAAB3NzaC1yc2E user@host",
+            "the password policy requires 12 characters",
+        ):
+            assert redact(text) == text, f"over-redacted: {text!r}"
