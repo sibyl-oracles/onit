@@ -1365,9 +1365,28 @@ def evaluate_command(
         # Shell re-invocation: validate the -c payload recursively.
         if exe in ("bash", "sh", "zsh", "dash"):
             texts = [w.text for w in args]
-            has_c = any(t.startswith("-") and "c" in t and not t.startswith("--") for t in texts)
+            # -c, -lc, -ec ... but also the long spellings --command and
+            # --command=SCRIPT, which the short-flag test below never saw.
+            # `bash --command 'anything'` was allowed with the payload never
+            # examined, which is the same hole -c closes.
+            has_c = any(
+                (t.startswith("--command") or (t.startswith("-") and "c" in t and not t.startswith("--")))
+                for t in texts
+            )
             if has_c:
-                script = next((w for w in args if not w.text.startswith("-")), None)
+                # --command=SCRIPT carries the payload in the flag itself.
+                inline = next((w for w in args if w.text.startswith("--command=")), None)
+                if inline is not None:
+                    script = Word(text=inline.text.split("=", 1)[1], quoted=inline.quoted)
+                else:
+                    script = next(
+                        (
+                            w
+                            for w in args
+                            if not w.text.startswith("-") and w.text != "--command"
+                        ),
+                        None,
+                    )
                 if script is None:
                     continue
                 if script.has_expansion or script.has_substitution:

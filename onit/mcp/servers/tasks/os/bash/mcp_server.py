@@ -767,8 +767,34 @@ _ASKABLE_PATTERNS = [
     # Piping a download into a shell. The canonical install one-liner and the
     # canonical way to run unreviewed code; on a personal machine that is the
     # user's own call to make, and it is exactly the call they came to make.
-    (re.compile(r"\bcurl\b.*\|\s*(ba)?sh", re.IGNORECASE), "curl piped to shell", "system"),
-    (re.compile(r"\bwget\b.*\|\s*(ba)?sh", re.IGNORECASE), "wget piped to shell", "system"),
+    #
+    # The interpreter is matched by name, not by the two letters "sh": the
+    # original `(ba)?sh` missed `/bin/sh`, `/bin/bash`, zsh, dash, and every
+    # non-shell interpreter, so `curl ... | /bin/sh` was allowed while
+    # `curl ... | sh` was refused.  An absolute path, a wrapper (sudo, env,
+    # xargs) and a leading `-` flag all still have to match.
+    (
+        re.compile(
+            r"\bcurl\b.*\|\s*(?:[\w./-]*/)?(?:sudo\s+|env\s+|xargs\s+)*"
+            r"(?:ba|z|k|da)?sh\b"
+            r"|\bcurl\b.*\|\s*(?:[\w./-]*/)?(?:sudo\s+|env\s+|xargs\s+)*"
+            r"(?:python[0-9.]*|perl|ruby|node|php|lua)\b",
+            re.IGNORECASE,
+        ),
+        "curl piped to shell",
+        "system",
+    ),
+    (
+        re.compile(
+            r"\bwget\b.*\|\s*(?:[\w./-]*/)?(?:sudo\s+|env\s+|xargs\s+)*"
+            r"(?:ba|z|k|da)?sh\b"
+            r"|\bwget\b.*\|\s*(?:[\w./-]*/)?(?:sudo\s+|env\s+|xargs\s+)*"
+            r"(?:python[0-9.]*|perl|ruby|node|php|lua)\b",
+            re.IGNORECASE,
+        ),
+        "wget piped to shell",
+        "system",
+    ),
     # System package managers. The AST policy gates these too when the
     # allowlist is enforced; here they are caught in host mode as well.
     (
