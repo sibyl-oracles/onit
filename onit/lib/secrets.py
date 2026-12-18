@@ -97,6 +97,41 @@ _PATTERNS: list[tuple[str, re.Pattern]] = [
         "bearer",
         re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*"),
     ),
+    # HTTP Basic credentials: the base64 blob after "Basic" is the password.
+    (
+        "basic_auth",
+        re.compile(r"(?i)\bbasic\s+[A-Za-z0-9+/]{12,}={0,2}"),
+    ),
+    # PEM private keys, whole block.  The body is the secret; the header alone
+    # is not, so the match has to span to the END line.
+    (
+        "private_key",
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+            re.DOTALL,
+        ),
+    ),
+    # Credentials embedded in a URL: scheme://user:password@host.  The user
+    # part may be empty (redis://:password@host), which is a common spelling
+    # for a password-only connection string.
+    (
+        "url_credentials",
+        re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]*:[^\s:/@]+@"),
+    ),
+    # Provider tokens with a fixed, recognizable prefix.  Each of these is a
+    # literal the provider documents; matching the prefix is exact, not a
+    # guess about shape.
+    ("stripe", re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b")),
+    ("sendgrid", re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b")),
+    ("npm", re.compile(r"\bnpm_[A-Za-z0-9]{30,}\b")),
+    ("pypi", re.compile(r"\bpypi-[A-Za-z0-9_-]{30,}\b")),
+    ("docker", re.compile(r"\bdckr_pat_[A-Za-z0-9_-]{20,}\b")),
+    ("digitalocean", re.compile(r"\bdoo?_v1_[a-f0-9]{40,}\b")),
+    ("linear", re.compile(r"\blin_api_[A-Za-z0-9]{30,}\b")),
+    ("shopify", re.compile(r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{20,}\b")),
+    ("square", re.compile(r"\bsq0atp-[A-Za-z0-9_-]{20,}\b")),
+    # Azure storage account keys, bare or inside a connection string.
+    ("azure_key", re.compile(r"(?i)\bAccountKey\s*=\s*[A-Za-z0-9+/=]{30,}")),
     # The catch-all: name/value pairs whose name says secret.  Kept last so
     # the specific patterns label their matches first.
     (
