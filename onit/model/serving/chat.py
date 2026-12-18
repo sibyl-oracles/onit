@@ -6212,6 +6212,66 @@ _READ_ONLY_TOOLS = frozenset(
 )
 
 
+def _repair_json_quotes(text: str) -> str:
+    """Convert single-quoted JSON strings to double-quoted, one string at a time.
+
+    The previous repair was ``text.replace("'", '"')`` over the whole payload.
+    That is a global substitution, so it also rewrote apostrophes and quotes
+    *inside* values: ``{'html': '<a href="x">y</a>'}`` became
+    ``{"html": "<a href="x">y</a>"}``, which does not parse, and the caller
+    silently got ``{}`` -- the tool call ran with no arguments at all.
+    ``{'text': 'it\\'s'}`` parsed but returned ``it"s``.
+
+    This walks the text instead, tracking whether it is inside a string and
+    which quote opened it, and only swaps the delimiters.  A quote of the
+    other kind inside a string is left alone, and a backslash escape is
+    carried through unchanged.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    quote: str | None = None  # the delimiter of the string we are inside
+    while i < n:
+        ch = text[i]
+        if quote is None:
+            if ch == "'":
+                out.append('"')
+                quote = "'"
+            elif ch == '"':
+                out.append('"')
+                quote = '"'
+            else:
+                out.append(ch)
+            i += 1
+            continue
+        # Inside a string.
+        if ch == "\\" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == quote:
+                # An escaped delimiter.  In the double-quoted form a single
+                # quote needs no escape, so it becomes a plain apostrophe; a
+                # double quote still does.
+                out.append("'" if quote == "'" else '\\"')
+            else:
+                out.append(ch + nxt)
+            i += 2
+            continue
+        if ch == quote:
+            out.append('"')
+            quote = None
+            i += 1
+            continue
+        if ch == '"' and quote == "'":
+            # A double quote inside a single-quoted string must be escaped
+            # once the delimiters become double quotes.
+            out.append('\\"')
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _parse_tool_arguments(tool, verbose: bool) -> dict:
     """Read a structured tool call's arguments, repairing sloppy JSON."""
     try:
@@ -6219,8 +6279,8 @@ def _parse_tool_arguments(tool, verbose: bool) -> dict:
     except json.JSONDecodeError:
         # Try fixing common issues: single quotes, trailing commas
         fixed = tool.function.arguments.strip()
-        # Replace single quotes with double quotes
-        fixed = fixed.replace("'", '"')
+        # Quote-aware, not a global replace: see _repair_json_quotes.
+        fixed = _repair_json_quotes(fixed)
         # Remove trailing commas before closing braces/brackets
         fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
         try:
