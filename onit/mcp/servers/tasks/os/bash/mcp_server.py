@@ -600,6 +600,36 @@ def _apply_session_env(env: dict, base: str | None) -> dict:
     return env
 
 
+_SETUID_CHMOD_RE = re.compile(
+    r"\bchmod\b(?:\s+-{1,2}[\w-]+)*\s+"
+    r"(?:[ugoa]*[+-][rwxXst]*[sS][rwxXst]*"  # symbolic: u+s, +s, g+s
+    r"|0*([0-7]{3,4}))"  # octal: leading digit inspected below
+    r"(?=\s|$|;|\||&)",
+    re.IGNORECASE,
+)
+
+
+def _is_setuid_chmod(command: str) -> bool:
+    """True when a chmod in ``command`` sets setuid or setgid.
+
+    The octal form is parsed and tested against the mode bits (0o4000 setuid,
+    0o2000 setgid) rather than against its leading digit: 6755 and 7777 lead
+    with 6 and 7, which carry both bits, so a leading-digit test misses them.
+    The symbolic form is caught by the pattern itself, so a match with no
+    octal group is already a setuid chmod.
+    """
+    for m in _SETUID_CHMOD_RE.finditer(command):
+        octal = m.group(1)
+        if octal is None:
+            return True  # symbolic s/S
+        try:
+            if int(octal, 8) & 0o6000:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 # Patterns blocked even in unrestricted/container modes (catastrophic ops only).
 _ALWAYS_BLOCKED_PATTERNS = [
     # Destructive filesystem operations. "On root" means the root directory
@@ -696,7 +726,18 @@ _BLOCKED_PATTERNS = [
     (re.compile(r"\bsudo\b", re.IGNORECASE), "sudo command"),
     (re.compile(r"\bsu\b\s", re.IGNORECASE), "su command"),
     (re.compile(r"\bdoas\b", re.IGNORECASE), "doas command"),
-    (re.compile(r"\bchmod\s+[0-7]*s", re.IGNORECASE), "setuid/setgid chmod"),
+    # Setuid/setgid.  The octal spelling puts the special bits in the LEADING
+    # digit (4 setuid, 2 setgid, 1 sticky), so a pattern that looks for an
+    # "s" anywhere after `chmod` matches only the symbolic form and lets
+    # `chmod 4755` through -- and chmod is on the default allowlist, so that
+    # was a plain path to a setuid binary.
+    #
+    # The octal form needs its leading digit tested in code, not by regex:
+    # a greedy [0-7]* in front of the special digit swallows it (6755 matched
+    # as "6" + "755"), and a bare [0-7]{3,4} matches the ordinary 755 and 644
+    # modes as well.  _is_setuid_chmod does that test; the pattern here only
+    # has to find the mode token.
+    (_SETUID_CHMOD_RE, "setuid/setgid chmod"),
     (re.compile(r"\bchown\b", re.IGNORECASE), "chown command"),
     # System state / shutdown
     (re.compile(r"\bshutdown\b", re.IGNORECASE), "shutdown command"),
@@ -1539,6 +1580,14 @@ def _evaluate_bash_command(
     # executable — the message is the true one, and the severity that drives
     # auto-containment is the true one too.
     for pattern, description in _BLOCKED_PATTERNS:
+        if pattern is _SETUID_CHMOD_RE:
+            # The octal mode needs its leading digit tested; see the comment
+            # at the entry in _BLOCKED_PATTERNS.
+            if _is_setuid_chmod(check_command):
+                return Decision(
+                    DENY, f"Command blocked: {description} is not allowed.", severity=CRITICAL
+                )
+            continue
         if pattern.search(check_command):
             return Decision(
                 DENY, f"Command blocked: {description} is not allowed.", severity=CRITICAL
