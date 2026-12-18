@@ -62,8 +62,10 @@ local_search/
 # Scratch commit-message file, written while committing.
 tmp_commit_msg.txt
 
-# Local scratch / debug output
-data/
+# Local scratch / debug output.  Anchored to the repo root: an unanchored
+# `data/` also matched benchmarks/data/, which holds a tracked fixture
+# (metr_human_minutes.json) that benchmarks/tasks/metr.py loads at runtime.
+/data/
 
 # Model weights — large local artifacts, never source.  The Kokoro TTS
 # weights (kokoro-v1.0.onnx, voices-v1.0.bin) download on first use to
