@@ -203,6 +203,11 @@ Args:
 
 Returns JSON: {stdout, stderr, returncode, cwd, command, status}
 
+A recursive grep (grep -r / -R) is rewritten before it runs: binary files are
+skipped (-I), the file set defaults to text extensions unless you pass your
+own --include, and the read rate is capped. The echoed `command` shows the
+rewrite. Use the grep tool instead when you want structured results.
+
 For work that may run past 300 seconds — installs, builds, test suites — use
 the serve tool instead: it runs detached with no time limit and lets you poll
 its logs. Raising this timeout cannot get you past 300; the command is killed
@@ -374,9 +379,15 @@ Args:
 - max_results: Maximum matches to return
 - allow_network: Allow a scan of a network mount (NFS/CIFS). Default false: a recursive scan there streams every byte over the link and starves the host. Narrow the path instead when you can.
 
-The scan is time-bounded (120s) and result-capped.
+The scan is time-bounded (120s), result-capped, and rate-limited.
 
-Returns JSON: {results, total_matches, pattern, directory, file_pattern, status}
+With file_pattern="*" the scan covers text files only -- source, documents,
+config and data extensions (see text_scope). Binary files are never opened,
+so a tree of model weights or compiled artifacts costs nothing to walk. Pass
+a file_pattern ("*.log", "*.bin") when you need a file the default skips.
+
+Returns JSON: {results, total_matches, pattern, directory, file_pattern,
+scope, io_cap, status}
 Each result includes: {file, line_number, content}""",
 )
 def grep(

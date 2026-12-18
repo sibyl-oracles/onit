@@ -358,6 +358,7 @@ def get_file_content(file_path: str) -> tuple[str, str]:
 from onit.mcp.servers.tasks.fs_guard import network_scan_refusal
 from onit.mcp.servers.tasks.resource_guard import nice_prefix, rate_limit_prefix, scan_io_cap
 from onit.mcp.servers.tasks.scan_guard import grep_binary_flags
+from onit.mcp.servers.tasks.text_scope import include_shell_fragment
 
 HARD_RESULT_CAP = 500
 GREP_MAX_FILE_MB = 50
@@ -448,10 +449,15 @@ def search_directory_impl(
         # what carries the file *names*, so capping it bounds how fast grep
         # is fed, and grep's back-pressure bounds the reads. Without it a
         # text tree streams at whatever the device or link allows.
+        #
+        # The default scope is applied only when the caller asked for every
+        # file ("*"). A caller who named a pattern has already chosen, and
+        # adding --include on top would silently narrow their search.
+        scope = include_shell_fragment() if file_pattern in ("*", "") else ""
         cmd = (
             f"{nice_prefix('find .')} \\( {prune} \\) -prune -o -type f "
-            f"-size -{GREP_MAX_FILE_MB}M -name {shlex.quote(file_pattern)} -print0 "
-            f"| {rate_limit_prefix()}xargs -0 grep -{grep_flags} "
+            f"-size -{GREP_MAX_FILE_MB}M -name {shlex.quote(file_pattern or '*')} -print0 "
+            f"| {rate_limit_prefix()}xargs -0 grep -{grep_flags} {scope}"
             f"-- {shlex.quote(pattern)} 2>/dev/null "
             f"| head -n {max_results}"
         )
@@ -506,6 +512,10 @@ def search_directory_impl(
                 # Say whether the read rate was actually bounded: a scan that
                 # ran uncapped (no pv) should not look like one that was.
                 "io_cap": scan_io_cap(),
+                # And which files were eligible: a caller who got no match on
+                # a tree full of exotic text formats needs to know the scan
+                # was scoped, not that the pattern is absent.
+                "scope": scope,
                 "status": "success",
             }
         )

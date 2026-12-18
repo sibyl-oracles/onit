@@ -2,6 +2,7 @@
 bash tool and the search_directory / find_files pipelines."""
 
 import os
+import shlex
 import sys
 
 
@@ -27,15 +28,29 @@ class TestGrepBinaryFlags:
 # ── force_binary_skip ───────────────────────────────────────────────────────
 
 
+def _tokens_after(out, exe):
+    """Tokens of the grep segment, from the executable onward.
+
+    The rewrite now carries ~90 --include flags, so these tests assert on
+    tokens rather than on a pinned command string: the flag set is owned by
+    text_scope and is expected to grow.
+    """
+    toks = out.split()
+    return toks[toks.index(exe) :]
+
+
 class TestForceBinarySkip:
     def test_recursive_grep_gets_the_flag(self):
-        assert (
-            scan_guard.force_binary_skip("grep -rln drift1104 /raid/data")
-            == "grep -I -rln drift1104 /raid/data"
-        )
+        out = scan_guard.force_binary_skip("grep -rln drift1104 /raid/data")
+        toks = _tokens_after(out, "grep")
+        assert "-I" in toks
+        assert toks[-3:] == ["-rln", "drift1104", "/raid/data"]
 
     def test_bundled_recursive_flag_is_recognised(self):
-        assert scan_guard.force_binary_skip("grep -rn TODO .") == "grep -I -rn TODO ."
+        out = scan_guard.force_binary_skip("grep -rn TODO .")
+        toks = _tokens_after(out, "grep")
+        assert "-I" in toks
+        assert toks[-3:] == ["-rn", "TODO", "."]
 
     def test_non_recursive_grep_is_untouched(self):
         """A single named file is already bounded by the caller's argument."""
@@ -43,21 +58,32 @@ class TestForceBinarySkip:
         assert scan_guard.force_binary_skip(cmd) == cmd
 
     def test_explicit_text_flag_stands_the_guard_down(self):
-        for cmd in ("grep -a -rn x .", "grep --text -rn x .", "grep --binary-files=text -rn x ."):
+        for cmd in (
+            "grep -a -rn x .",
+            "grep --text -rn x .",
+            "grep --binary-files=text -rn x .",
+        ):
             assert scan_guard.force_binary_skip(cmd) == cmd
 
     def test_existing_binary_policy_is_not_doubled(self):
-        cmd = "grep -I -rn x ."
-        assert scan_guard.force_binary_skip(cmd) == cmd
+        """-I present, no caller scope: the scope is added, -I is not doubled."""
+        out = scan_guard.force_binary_skip("grep -I -rn x .")
+        toks = out.split()
+        assert toks.count("-I") == 1
+        assert toks.count("--include=*.py") == 1
 
     def test_xargs_grep_is_rewritten(self):
         out = scan_guard.force_binary_skip('find . -name "*.py" | xargs grep -rn foo')
-        assert "grep -I -rn foo" in out
+        toks = _tokens_after(out, "grep")
+        assert "-I" in toks
+        assert toks[-2:] == ["-rn", "foo"]
         assert "|" in out
 
     def test_nice_wrapped_grep_is_rewritten(self):
         out = scan_guard.force_binary_skip("nice -n 10 grep -rn foo .")
-        assert out == "nice -n 10 grep -I -rn foo ."
+        toks = _tokens_after(out, "grep")
+        assert "-I" in toks
+        assert toks[-3:] == ["-rn", "foo", "."]
 
     def test_rg_gets_no_binary(self):
         assert scan_guard.force_binary_skip("rg foo .") == "rg --no-binary foo ."
@@ -72,15 +98,19 @@ class TestForceBinarySkip:
 
     def test_separators_survive(self):
         out = scan_guard.force_binary_skip("grep -R x . && grep -r y .")
-        assert out == "grep -I -R x . && grep -I -r y ."
+        assert out.count("&&") == 1
+        assert out.split().count("-I") == 2
+        assert out.split()[-3:] == ["-r", "y", "."]
 
     def test_quoted_pattern_survives(self):
         out = scan_guard.force_binary_skip('grep -r "a b" .')
-        assert out == "grep -I -r 'a b' ."
+        # shlex, not str.split: the pattern is quoted and must stay one token.
+        assert shlex.split(out)[-3:] == ["-r", "a b", "."]
 
     def test_second_segment_untouched_when_not_grep(self):
         out = scan_guard.force_binary_skip("grep -rn x . | wc -l")
-        assert out == "grep -I -rn x . | wc -l"
+        assert out.endswith("| wc -l")
+        assert "-I" in out.split()
 
 
 # ── wiring: search_directory_impl ───────────────────────────────────────────

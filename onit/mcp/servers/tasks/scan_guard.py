@@ -42,6 +42,8 @@ import re
 import shlex
 from typing import Optional
 
+from onit.mcp.servers.tasks.text_scope import scope_recursive_grep
+
 # grep flags that mean "I want binary content". If any is present the guard
 # stands down: the caller has already made the decision explicitly.
 _GREP_TEXT_FLAGS = frozenset({"-a", "--text", "--binary-files=text"})
@@ -198,6 +200,12 @@ def force_binary_skip(command: str) -> str:
         exe = rest[0].rsplit("/", 1)[-1]
         if exe in {"grep", "egrep", "fgrep"}:
             new_rest = _rewrite_grep(rest)
+            # Scope after the binary policy: -I decides what grep does with a
+            # binary it opens, the include set decides it never opens one.
+            # Both are no-ops when the caller already chose.
+            scoped = scope_recursive_grep(new_rest or rest)
+            if scoped is not None:
+                new_rest = scoped
         elif exe in {"rg", "ripgrep"}:
             new_rest = _rewrite_rg(rest)
         else:
@@ -225,6 +233,12 @@ def _needs_quote(token: str) -> bool:
     if not token:
         return True
     if token in _SEPARATORS:
+        return False
+    # --include=*.py must keep its glob: quoting is correct but makes a
+    # 90-flag rewrite unreadable in the transcript and in approval prompts.
+    # The glob is inert to the shell here -- grep does the matching, and the
+    # shell only expands a glob that names an existing path.
+    if token.startswith("--include=") or token.startswith("--exclude"):
         return False
     return any(c in token for c in " \t\n\"'$`\\*?[]{}()<>|&;!~#")
 
