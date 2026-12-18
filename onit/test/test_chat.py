@@ -5841,3 +5841,59 @@ class TestOllamaKeyRotation:
             _rotate_ollama_key()
             chat_mod._ollama_client_for_current_key("https://ollama.com", 30.0, stream=False)
             assert fake_cls.call_args.kwargs["headers"] == {"Authorization": "Bearer k2"}
+
+
+# ── Regression: tool-argument JSON repair ────────────────────────────────────
+
+
+class TestToolArgumentRepair:
+    """The repair was `arguments.replace("'", '"')` over the whole payload.
+
+    A global substitution rewrites quotes *inside* values as well as the
+    delimiters.  `{'html': '<a href="x">y</a>'}` became
+    `{"html": "<a href="x">y</a>"}`, which does not parse, so the caller got
+    `{}` -- the tool ran with no arguments at all and the model saw a call
+    that silently did nothing.  `{'text': 'it\\'s'}` parsed, but returned
+    `it"s`.
+    """
+
+    @staticmethod
+    def _parse(arguments):
+        from onit.model.serving.chat import _parse_tool_arguments
+
+        tool = SimpleNamespace(function=SimpleNamespace(name="t", arguments=arguments))
+        return _parse_tool_arguments(tool, False)
+
+    def test_well_formed_json_is_untouched(self):
+        assert self._parse('{"path": "a.txt"}') == {"path": "a.txt"}
+
+    def test_single_quoted_keys_and_values_are_repaired(self):
+        assert self._parse("{'path': 'a.txt'}") == {"path": "a.txt"}
+
+    def test_a_trailing_comma_is_removed(self):
+        assert self._parse('{"path": "a.txt",}') == {"path": "a.txt"}
+
+    @pytest.mark.parametrize(
+        "arguments,expected",
+        [
+            # A double quote inside a single-quoted value: the case that
+            # collapsed to {} and lost every argument.
+            ("{'html': '<a href=\"x\">y</a>'}", {"html": '<a href="x">y</a>'}),
+            ("{'cmd': 'grep \"foo\" file'}", {"cmd": 'grep "foo" file'}),
+            ("{'a': {'b': 'say \"hi\"'}}", {"a": {"b": 'say "hi"'}}),
+            # An escaped apostrophe inside a single-quoted value.
+            ("{'text': 'it\\'s'}", {"text": "it's"}),
+        ],
+    )
+    def test_quotes_inside_values_survive(self, arguments, expected):
+        assert self._parse(arguments) == expected
+
+    def test_an_apostrophe_in_a_double_quoted_value_is_untouched(self):
+        assert self._parse('{"text": "it\'s fine"}') == {"text": "it's fine"}
+
+    def test_a_backslash_path_survives(self):
+        assert self._parse("{'path': 'C:\\\\temp'}") == {"path": "C:\\temp"}
+
+    def test_unparseable_input_returns_empty_rather_than_raising(self):
+        for bad in ("", "not json", "{'text': 'it's'}"):
+            assert self._parse(bad) == {}
