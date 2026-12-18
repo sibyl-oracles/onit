@@ -1370,7 +1370,10 @@ def evaluate_command(
             # `bash --command 'anything'` was allowed with the payload never
             # examined, which is the same hole -c closes.
             has_c = any(
-                (t.startswith("--command") or (t.startswith("-") and "c" in t and not t.startswith("--")))
+                (
+                    t.startswith("--command")
+                    or (t.startswith("-") and "c" in t and not t.startswith("--"))
+                )
                 for t in texts
             )
             if has_c:
@@ -1380,11 +1383,7 @@ def evaluate_command(
                     script = Word(text=inline.text.split("=", 1)[1], quoted=inline.quoted)
                 else:
                     script = next(
-                        (
-                            w
-                            for w in args
-                            if not w.text.startswith("-") and w.text != "--command"
-                        ),
+                        (w for w in args if not w.text.startswith("-") and w.text != "--command"),
                         None,
                     )
                 if script is None:
