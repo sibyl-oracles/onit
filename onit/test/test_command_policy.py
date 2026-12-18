@@ -537,3 +537,63 @@ class TestHeredocBodyIsCode:
         reason = self._reason(cmd, str(tmp_path))
         assert reason is not None
         assert "setuid" in reason.lower(), reason
+
+
+# ── Regression: the session jail is a containment test ───────────────────────
+
+
+class TestJailContainment:
+    """The jail check was a string prefix, so a sibling directory passed.
+
+    _is_allowed_path tested `norm.startswith(abs_data)`.  With the jail at
+    /root/jail that accepts /root/jail-evil and /root/jail2, which are
+    siblings of the jail rather than children of it, and it accepted
+    /root/jail/../jail-evil because the ".." was never resolved.  The
+    separator has to be part of the test, and the path has to be resolved
+    before it is compared.
+    """
+
+    @staticmethod
+    def _verdict(cmd, base):
+        import onit.mcp.servers.tasks.os.bash.mcp_server as m
+
+        return m._evaluate_bash_command(cmd, base, frozenset()).verdict
+
+    def test_a_file_inside_the_jail_is_allowed(self, tmp_path):
+        jail = tmp_path / "jail"
+        jail.mkdir()
+        assert self._verdict(f"cat {jail}/ok.txt", str(jail)) != "deny"
+
+    @pytest.mark.parametrize("suffix", ["-evil", "2", "_backup", ".old"])
+    def test_a_sibling_whose_name_starts_with_the_jail_is_refused(self, tmp_path, suffix):
+        jail = tmp_path / "jail"
+        jail.mkdir()
+        sibling = tmp_path / f"jail{suffix}"
+        sibling.mkdir()
+        verdict = self._verdict(f"cat {sibling}/secret.txt", str(jail))
+        assert verdict == "deny", f"jail{suffix} was treated as inside the jail"
+
+    @pytest.mark.parametrize("traversal", ["..", "./..", "//.."])
+    def test_traversal_out_of_the_jail_is_refused(self, tmp_path, traversal):
+        jail = tmp_path / "jail"
+        jail.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        verdict = self._verdict(f"cat {jail}/{traversal}/outside/secret.txt", str(jail))
+        assert verdict == "deny", f"traversal via {traversal} escaped the jail"
+
+    def test_a_symlink_out_of_the_jail_is_refused(self, tmp_path):
+        jail = tmp_path / "jail"
+        jail.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (jail / "escape").symlink_to(outside)
+        verdict = self._verdict(f"cat {jail}/escape/secret.txt", str(jail))
+        assert verdict == "deny", "a symlink escaped the jail"
+
+    def test_a_plain_outside_path_is_still_refused(self, tmp_path):
+        jail = tmp_path / "jail"
+        jail.mkdir()
+        other = tmp_path / "other"
+        other.mkdir()
+        assert self._verdict(f"cat {other}/secret.txt", str(jail)) == "deny"
