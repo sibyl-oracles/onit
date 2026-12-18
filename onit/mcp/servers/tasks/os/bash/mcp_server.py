@@ -994,8 +994,32 @@ def _strip_heredoc_bodies(command: str) -> str:
 
     Handles all three quoting styles: << 'DELIM', << "DELIM", << DELIM.
     The delimiter word (without quotes) is used to find the closing marker.
+
+    A body is only data when nothing consumes it as a script.  `sh << 'EOF'`
+    and `cat << 'EOF' | sh` run the body, so stripping it there deleted the
+    very text the checks exist to read: `sh << 'EOF'\\nenv\\nEOF` was allowed
+    with the body never examined.  Those are left intact -- the body is then
+    scanned like any other text, which is the correct answer for a body that
+    is about to become code.
     """
+    if _heredoc_body_is_code(command):
+        return command
     return _HEREDOC_RE.sub(r"<< '\1'", command)
+
+
+# A heredoc whose body reaches an interpreter: `sh << EOF`, `bash << EOF`,
+# `python << EOF`, and the piped form `cat << EOF | sh`.
+_HEREDOC_TO_SHELL_RE = re.compile(
+    r"(?:^|[|;&\n(])\s*(?:[\w./-]*/)?(?:ba|z|k|da)?sh\b[^|\n]*<<"
+    r"|<<[^\n]*\|\s*(?:[\w./-]*/)?(?:ba|z|k|da)?sh\b"
+    r"|(?:^|[|;&\n(])\s*(?:[\w./-]*/)?(?:python[0-9.]*|perl|ruby|node|php|lua)\b[^|\n]*<<",
+    re.IGNORECASE,
+)
+
+
+def _heredoc_body_is_code(command: str) -> bool:
+    """True when a heredoc in ``command`` feeds its body to an interpreter."""
+    return bool(_HEREDOC_TO_SHELL_RE.search(command))
 
 
 # User-configured permission rules (Claude Code-style settings file).

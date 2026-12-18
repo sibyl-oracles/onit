@@ -486,3 +486,54 @@ class TestSetuidChmod:
         reason = self._reason(f"chmod 755 {tmp_path}/a && chmod 4755 {tmp_path}/b", str(tmp_path))
         assert reason is not None
         assert "setuid" in reason.lower(), reason
+
+
+# ── Regression: heredoc bodies that are code ─────────────────────────────────
+
+
+class TestHeredocBodyIsCode:
+    """`sh << 'EOF'` ran the body with the body never checked.
+
+    _strip_heredoc_bodies removes body text before every security check, on
+    the premise that a body is data.  That premise holds for `cat << EOF`
+    and fails for `sh << EOF`, `bash << EOF` and `cat << EOF | sh`, where the
+    body is the script.  Stripping it there deleted exactly the text the
+    checks exist to read, so `sh << 'EOF'\\nenv\\nEOF` was allowed.
+    """
+
+    @staticmethod
+    def _reason(cmd, base=None):
+        import onit.mcp.servers.tasks.os.bash.mcp_server as m
+
+        return m._validate_bash_command(cmd, base)
+
+    @pytest.mark.parametrize("shell", ["sh", "bash", "zsh", "dash"])
+    def test_a_heredoc_fed_to_a_shell_is_checked(self, shell, tmp_path):
+        cmd = f"{shell} << 'EOF'\nchmod 4755 {tmp_path}/x\nEOF"
+        reason = self._reason(cmd, str(tmp_path))
+        assert reason is not None, f"{shell} << EOF body was not checked"
+        assert "setuid" in reason.lower(), reason
+
+    @pytest.mark.parametrize("shell", ["sh", "bash"])
+    def test_a_heredoc_piped_to_a_shell_is_checked(self, shell, tmp_path):
+        cmd = f"cat << 'EOF' | {shell}\nchmod 4755 {tmp_path}/x\nEOF"
+        reason = self._reason(cmd, str(tmp_path))
+        assert reason is not None, f"cat << EOF | {shell} body was not checked"
+        assert "setuid" in reason.lower(), reason
+
+    def test_a_heredoc_fed_to_an_interpreter_is_checked(self):
+        # The body must be visible to the checks: env inside it is refused.
+        reason = self._reason("python3 << 'EOF'\nenv\nEOF")
+        assert reason is not None, "python heredoc body was not checked"
+
+    def test_a_data_heredoc_is_still_not_scanned(self):
+        """The false positive the stripper exists for must stay fixed."""
+        for body in ("the env command is blocked", "chmod 4755 x", "sudo is a word"):
+            reason = self._reason(f"cat << 'EOF'\n{body}\nEOF")
+            assert reason is None, f"data heredoc body was scanned: {reason}"
+
+    def test_a_command_after_a_data_heredoc_is_still_checked(self, tmp_path):
+        cmd = f"cat << 'EOF'\nhello\nEOF\nchmod 4755 {tmp_path}/x"
+        reason = self._reason(cmd, str(tmp_path))
+        assert reason is not None
+        assert "setuid" in reason.lower(), reason
