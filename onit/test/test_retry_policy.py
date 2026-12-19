@@ -14,8 +14,6 @@
 
 """The retry policy's rules, without a model, a host, or a loop."""
 
-import pytest
-
 from onit.model.serving.retry import (
     BACKOFF_CAP_S,
     MAX_TIMEOUT_RETRIES,
