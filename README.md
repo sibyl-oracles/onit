@@ -91,6 +91,12 @@ so a dead key or an unreachable server is reported once, here, instead of mid-ta
 
 ### 3. Run
 
+Check the install first:
+
+```bash
+onit --version    # 0.1.5
+```
+
 **Text UI** — the agent in your terminal:
 
 ```bash
@@ -99,7 +105,8 @@ onit
 
 Tools start automatically, the agent works out of the data path (`~/sandbox`
 unless you set another with `onit setup --data-path <dir>`), and `\bye` leaves.
-Run `onit` again and the conversation picks up where it left off.
+Run `onit` again and the conversation picks up where it left off. Give the
+session a name to find it later: `onit --session "trip planning"`.
 
 **Web UI** — the same agent, same sessions, in the browser:
 
@@ -133,7 +140,7 @@ No Xcode project needed. On first launch the app finds a Python that can import
 transcript. Build variants, `--bundle-harness`, and troubleshooting live in
 [apps/macos/README.md](apps/macos/README.md).
 
-## Three things to try
+## Four things to try
 
 ### 1. Ask questions over your local documents
 
@@ -191,6 +198,20 @@ Redis is reachable from all interfaces without a password — bind it to
 ```
 
 Run it on a schedule with `onit serve loop "re-audit and diff against audit.md" --period 86400`.
+
+### 4. Have it read the answer aloud
+
+OnIt ships a local text-to-speech tool (Kokoro, offline, no API key, included
+in `.[all]`). Ask in plain language:
+
+```text
+> summarize your last answer in two sentences and read it aloud
+
+◆ speak     Kokoro (af_heart) → answer.wav (11 s)
+```
+
+Weights (~330 MB) download once on first use. The web UI has a speaker toggle
+for the same thing; `ONIT_DISABLE_TTS=1` removes the tool.
 
 ## Memory: the agent remembers between sessions
 
@@ -258,10 +279,14 @@ Pushed to main.
 
 ## Inside a session
 
-Lines starting with `\` are answered by OnIt itself: `\help`, `\setup` (endpoints in
-use), `\model `, `\host add <url>` (spread across servers), `\key`, `\save`,
-`\rename <name>`, `\bye`. Everything else goes to the model, which works until
-the task is done — each tool call is shown as it runs.
+Lines starting with `\` are answered by OnIt itself: `\help` (the list),
+`\setup` (endpoints, keys and paths in use), `\doctor` (live self-check —
+servers, tools, prompts, endpoint; `\doctor deep` adds a real model turn),
+`\rate up` (rate the newest answer — the strongest outcome signal there is),
+`\model <name>` (switch model), `\host add <url>` (add an endpoint to the
+rotation), `\key`, `\save`, `\rename <name>`, `\bye`. Everything else goes to
+the model, which works until the task is done — each tool call is shown as it
+runs.
 
 ## Sessions: save and come back
 
@@ -291,6 +316,9 @@ Housekeeping — `onit sessions --help` has the full list:
 onit sessions --combine 2 3 --into 2   # merge sessions; extras are deleted
 onit sessions --delete-empty           # drop sessions that were never used
 ```
+
+Delete by anything you have: `onit sessions --delete 2` (row), `--delete 20-32`
+(range), `--delete "chapter 3"` (name).
 
 ## Other front ends
 
