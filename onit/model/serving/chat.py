@@ -51,6 +51,7 @@ from .harness import COMPACTION_NOTICE, HarnessTools
 from .balancer import is_ollama_host as _balancer_is_ollama_host
 from .balancer import is_local_ollama_port
 from .results import CONTINUATION_PREFIX, handle_of, is_continued, is_decayed
+from .retry import RetryPolicy
 from .interpreter import DEFAULT_CODE_TIMEOUT, DEFAULT_TOOL_TIMEOUT
 from .state import (
     RunState,
@@ -5056,17 +5057,11 @@ class _ModelCaller:
 
         # Retry loop for transient API errors — preserves accumulated messages/tool history
         api_error = None
-        # Reasoning-model sampling rejection, remembered for the rest of the
-        # run: once OpenAI refuses temperature/top_p the same refusal would
-        # repeat every turn (see the OpenAI branch above).
-        _openai_strip_sampling = False
-        # Same memory for a model that does not take reasoning_effort at all
-        # (a non-reasoning model): the branch stops sending it.
-        _openai_strip_reasoning = False
-        # Set when a reasoning model refuses function tools under its
-        # default effort: the retry goes out with reasoning_effort "none",
-        # the only value that keeps tools reachable on this endpoint.
-        _openai_effort_400 = False
+        # What the server has already refused, and what a timeout is still
+        # owed: the sticky per-run memory behind every retry decision below.
+        # The policy lives in retry.py so each rule is testable on its own;
+        # the loop here only carries the mechanics.
+        _retry = RetryPolicy(_turn_think)
         # The chat-completions response object, when that is the path taken.
         # The Responses and Ollama paths never assign it; the converged
         # end_api call below must not read it on those paths.
@@ -5074,16 +5069,6 @@ class _ModelCaller:
         # The Responses path's usage object, same bargain in the other
         # direction: None until that path assigns it.
         _usage = None
-        # The Responses path's effort, run-scoped like the flags above: a
-        # model that refuses an effort is retried one step down, then never
-        # asked above what it takes.  None means the parameter is omitted.
-        _responses_effort = _openai_responses_reasoning_effort(_turn_think)
-        # Timeout retries are capped separately from MAX_API_RETRIES: a
-        # timeout is a prompt-size/server-load signal, and retrying the same
-        # oversized prompt three times converts one slow prefill into
-        # minutes of stalling before the turn fails anyway.
-        _MAX_TIMEOUT_RETRIES = 1
-        _timeout_retries = 0
         for api_attempt in range(1, max_api_retries + 1):
             api_error = None
             # Internal bookkeeping keys never ride in a request.  Popped per
@@ -5137,7 +5122,7 @@ class _ModelCaller:
                         model=model,
                         messages=messages,
                         api_max_tokens=_api_max_tokens,
-                        responses_effort=_responses_effort,
+                        responses_effort=_retry.responses_effort,
                         tools=tools,
                         force_tool_call=state.force_tool_call,
                     )
@@ -5269,7 +5254,7 @@ class _ModelCaller:
                     min_p=min_p,
                     presence_penalty=presence_penalty,
                     repetition_penalty=repetition_penalty,
-                    openai_strip_sampling=_openai_strip_sampling,
+                    openai_strip_sampling=_retry.strip_sampling,
                     turn_think=_turn_think,
                 )
                 # Shared by the OpenAI and vLLM branches: the request goes
@@ -5298,10 +5283,11 @@ class _ModelCaller:
                     # being asked for it (handler below).
                     if (
                         _is_openai_host(host)
-                        and not _openai_strip_reasoning
-                        and (
-                            _openai_effort_400
-                            or (not tools and not _is_openai_reasoning_model(model))
+                        and not _retry.strip_reasoning
+                        and _retry.send_reasoning_effort_none(
+                            is_openai_host=_is_openai_host(host),
+                            has_tools=bool(tools),
+                            is_reasoning_model=_is_openai_reasoning_model(model),
                         )
                     ):
                         completion_kwargs["reasoning_effort"] = "none"
@@ -5499,10 +5485,10 @@ class _ModelCaller:
                 # One retry, and the retry goes out *smaller* — the oldest
                 # tool results are decayed to their heads, which is exactly
                 # what _decay_old_tool_results does to aged results anyway.
-                if _timeout_retries >= _MAX_TIMEOUT_RETRIES:
+                if not _retry.timeout_retry_left():
                     logger.warning("Timeout retry budget spent; failing this call.")
                     break
-                _timeout_retries += 1
+                _retry.spend_timeout_retry()
                 _trimmed = _decay_old_tool_results(messages, keep_full=1)
                 if _trimmed:
                     _log_to_ui_or_verbose(
@@ -5556,7 +5542,7 @@ class _ModelCaller:
                         p in str(e).lower() for p in ("temperature", "top_p", "presence_penalty")
                     )
                 ):
-                    _openai_strip_sampling = True
+                    _retry.strip_sampling = True
                     logger.info(
                         "OpenAI rejected a sampling parameter (%s); "
                         "retrying with provider defaults.",
@@ -5575,7 +5561,7 @@ class _ModelCaller:
                     and "reasoning_effort" in str(e).lower()
                     and "function tools" in str(e).lower()
                 ):
-                    _openai_effort_400 = True
+                    _retry.effort_400 = True
                     logger.info(
                         "OpenAI refused function tools under the "
                         "default reasoning effort (%s); retrying "
@@ -5596,7 +5582,7 @@ class _ModelCaller:
                     and "reasoning_effort" in str(e).lower()
                     and "function tools" not in str(e).lower()
                 ):
-                    _openai_strip_reasoning = True
+                    _retry.strip_reasoning = True
                     logger.info("OpenAI rejected reasoning_effort (%s); retrying without it.", e)
                 # The Responses path names its effort in the error too
                 # ("Unsupported value: 'effort' ... supported values are").
@@ -5609,11 +5595,11 @@ class _ModelCaller:
                     and _is_parameter_rejection(e)
                     and ("effort" in str(e).lower() or "reasoning" in str(e).lower())
                 ):
-                    _responses_effort = "low" if _responses_effort == "medium" else None
+                    _retry.downgrade_responses_effort()
                     logger.info(
                         "OpenAI refused reasoning effort (%s); retrying with effort %s.",
                         e,
-                        _responses_effort or "omitted",
+                        _retry.responses_effort or "omitted",
                     )
                 api_error = f"Error communicating with {host}: {e}."
                 logger.error(api_error)
@@ -5670,7 +5656,7 @@ class _ModelCaller:
                 retry_msg = f"Retrying API call (attempt {api_attempt + 1}/{max_api_retries})..."
                 logger.info(retry_msg)
                 _log_to_ui_or_verbose(retry_msg, chat_ui, verbose, level="info")
-                await asyncio.sleep(min(2**api_attempt, 10))  # exponential backoff
+                await asyncio.sleep(RetryPolicy.backoff_seconds(api_attempt))  # exponential backoff
 
         if api_error is not None:
             # All retries exhausted.
