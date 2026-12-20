@@ -5,6 +5,7 @@ longer fits, the _FactChecker that verifies an answer against the world,
 and the wiki-tool availability probe the checker keys on.  Split out of
 chat.py in task 2.3 step 2; chat.py re-exports every moved name.
 """
+
 import asyncio
 import json
 import logging
@@ -43,6 +44,7 @@ from .verify import (
 )
 
 logger = logging.getLogger(__name__)
+
 
 async def _compact_context(
     messages: list,

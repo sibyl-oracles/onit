@@ -6,6 +6,7 @@ text.  Also the streaming-result unifier, the continuation-stitching
 overlap scan, and the in-turn verbatim-degeneration detector.  Split out
 of chat.py in task 2.3 step 2; chat.py re-exports every moved name.
 """
+
 import json
 import re
 import types
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from .messages import _strip_think_blocks
 from .tools_exec import _prose_alongside_tool_calls
+
 
 def _unify_streaming_result(
     full_content: str,

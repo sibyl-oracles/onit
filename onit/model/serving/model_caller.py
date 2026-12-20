@@ -9,6 +9,7 @@ the handoff to the answer phase is the _TurnResult fields instead of a
 dozen bare locals.  Also the three per-provider request builders.  Split
 out of chat.py in task 2.3 step 2; chat.py re-exports every moved name.
 """
+
 import asyncio
 import dataclasses
 import json
@@ -37,6 +38,8 @@ from .endpoint import (
     _rotate_ollama_key,
     _template_kwargs_unsupported,
 )
+
+
 def _cached_tokens_of(usage) -> int | None:
     """Prefix-cache hit tokens from an OpenAI-shaped usage object, or None.
 
@@ -52,8 +55,6 @@ def _cached_tokens_of(usage) -> int | None:
         return None
     cached = getattr(details, "cached_tokens", None)
     return int(cached) if cached is not None else None
-
-
 
 
 from .messages import (

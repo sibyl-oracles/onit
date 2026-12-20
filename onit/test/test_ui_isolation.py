@@ -82,7 +82,7 @@ def _resolves_to_ui(name: str) -> bool:
     """
     cleaned = name.lstrip(".")
     if cleaned.startswith("onit."):
-        cleaned = cleaned[len("onit."):]
+        cleaned = cleaned[len("onit.") :]
     return cleaned == "ui" or cleaned.startswith("ui.")
 
 

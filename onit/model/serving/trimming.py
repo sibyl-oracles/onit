@@ -6,6 +6,7 @@ dropped between the loop's last probe and the return.  Detection, the
 trimming that rescues the prose, and the completeness heuristics.  Split
 out of chat.py in task 2.3 step 2; chat.py re-exports every moved name.
 """
+
 import re
 
 from .response_analysis import _collapse_ws, _repetition_span

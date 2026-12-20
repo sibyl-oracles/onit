@@ -7,7 +7,6 @@ chat.py in task 2.3 step 2; chat.py re-exports everything it used to own.
 import time
 
 
-
 def _as_int(value) -> int:
     """Token counts as an int, whatever the provider actually returned.
 
@@ -39,6 +38,7 @@ def _as_positive_or_disabled(value, default: int = 50) -> int:
     except (TypeError, ValueError):
         return default
     return n if n >= 1 else -1
+
 
 class TurnMetrics:
     """Timing and token accounting for one ``chat()`` run, turn by turn.

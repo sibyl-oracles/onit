@@ -282,10 +282,6 @@ from .verifier import (  # noqa: F401
 )
 
 
-
-
-
-
 from .state import (
     RunState,
     STOP_ANSWERED,
@@ -313,7 +309,6 @@ except ImportError:
     OllamaResponseError = None
 
 logger = logging.getLogger(__name__)
-
 
 
 def _api_tool_payload(tool_items: list) -> list:
@@ -346,9 +341,6 @@ def _api_tool_payload(tool_items: list) -> list:
 
 
 # ── per-turn telemetry ──────────────────────────────────────────────────────
-
-
-
 
 
 async def chat(

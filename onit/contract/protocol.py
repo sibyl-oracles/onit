@@ -135,6 +135,7 @@ class ChatShellProtocol(ChatUIProtocol, Protocol):
     # Arrow-key history for the prompt; append-only from the shell's side
     # (a resumed session pre-fills it from the JSONL it just loaded).
     input_history: Sequence[str]
+
     def get_user_input(self) -> str: ...
     async def get_user_input_async(self) -> str: ...
 

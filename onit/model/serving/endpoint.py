@@ -7,6 +7,7 @@ Split out of chat.py in task 2.3 step 2; chat.py re-exports every moved
 name, and the caches remain module-level so identity and lifetime are the
 same as before.
 """
+
 import importlib
 import logging
 import os
@@ -39,7 +40,6 @@ except ImportError:
     OllamaAsyncClient = None
     OLLAMA_SDK_AVAILABLE = False
     OllamaResponseError = None
-
 
 
 # The OpenAI SDK vendors a forked HTTP stack: recent releases ship ``httpx2``
@@ -121,7 +121,6 @@ def _build_client_timeout(timeout, stream: bool, prompt_tokens: int = 0, httpx_m
         return mod.Timeout(connect=CONNECT_TIMEOUT, read=None, write=30.0, pool=30.0)
     first_read = max(STREAM_STALL_TIMEOUT, min(600.0, prompt_tokens / 300.0))
     return mod.Timeout(connect=CONNECT_TIMEOUT, read=first_read, write=30.0, pool=30.0)
-
 
 
 def _is_ollama_host(host: str) -> bool:
