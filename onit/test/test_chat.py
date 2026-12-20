@@ -54,6 +54,7 @@ from onit.model.serving.chat import (
     reset_ollama_keys as _reset_ollama_keys,
 )
 import onit.model.serving.chat as chat_mod
+import onit.model.serving.endpoint as endpoint_mod
 
 # Alias used by the rotation tests; the module object for patch.object.
 _chat_module = chat_mod
@@ -670,8 +671,8 @@ class TestNormalizeOllamaBaseUrl:
     def test_the_client_actually_uses_the_normalized_host(self):
         """The guard is worthless if _create_ollama_client does not apply it."""
         with (
-            patch.object(chat_mod, "OLLAMA_SDK_AVAILABLE", True),
-            patch.object(chat_mod, "OllamaAsyncClient") as ctor,
+            patch.object(endpoint_mod, "OLLAMA_SDK_AVAILABLE", True),
+            patch.object(endpoint_mod, "OllamaAsyncClient") as ctor,
         ):
             _create_ollama_client("https://ollama.com/v1", "k", 30, stream=False)
         assert ctor.call_args.kwargs["host"] == "https://ollama.com"
@@ -685,8 +686,8 @@ class TestNormalizeOllamaBaseUrl:
         Timeout' — before a byte moves (the 2026-12-05 outage).  The ollama
         client's timeout must be the type ollama's own httpx defines."""
         with (
-            patch.object(chat_mod, "OLLAMA_SDK_AVAILABLE", True),
-            patch.object(chat_mod, "OllamaAsyncClient") as ctor,
+            patch.object(endpoint_mod, "OLLAMA_SDK_AVAILABLE", True),
+            patch.object(endpoint_mod, "OllamaAsyncClient") as ctor,
         ):
             _create_ollama_client(
                 "http://localhost:11434", "k", None, stream=True, prompt_tokens=50_000
@@ -776,8 +777,8 @@ class TestOllamaTrimLogging:
 
     def test_the_client_applies_the_quiet_local_trim(self):
         with (
-            patch.object(chat_mod, "OLLAMA_SDK_AVAILABLE", True),
-            patch.object(chat_mod, "OllamaAsyncClient") as ctor,
+            patch.object(endpoint_mod, "OLLAMA_SDK_AVAILABLE", True),
+            patch.object(endpoint_mod, "OllamaAsyncClient") as ctor,
         ):
             _create_ollama_client("http://localhost:11434/v1", "", 30, stream=False)
         assert ctor.call_args.kwargs["host"] == "http://localhost:11434"
@@ -5819,7 +5820,7 @@ class TestOllamaKeyRotation:
         assert _rotate_ollama_key() is True
         assert _rotate_ollama_key() is False  # k2 was the last
         # The index stays at the last key rather than wrapping or erroring.
-        assert chat_mod._OLLAMA_KEY_INDEX == 1
+        assert endpoint_mod._OLLAMA_KEY_INDEX == 1
 
     def test_rotation_with_one_key_is_a_no_op(self, monkeypatch):
         monkeypatch.setenv("OLLAMA_API_KEY", "k1")
@@ -5833,8 +5834,8 @@ class TestOllamaKeyRotation:
         monkeypatch.setenv("OLLAMA_API_KEY_2", "k2")
         _reset_ollama_keys()
         with (
-            patch.object(_chat_module, "OllamaAsyncClient", fake_cls),
-            patch.object(_chat_module, "OLLAMA_SDK_AVAILABLE", True),
+            patch.object(endpoint_mod, "OllamaAsyncClient", fake_cls),
+            patch.object(endpoint_mod, "OLLAMA_SDK_AVAILABLE", True),
         ):
             chat_mod._ollama_client_for_current_key("https://ollama.com", 30.0, stream=False)
             assert fake_cls.call_args.kwargs["headers"] == {"Authorization": "Bearer k1"}
