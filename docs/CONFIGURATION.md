@@ -31,6 +31,9 @@ The rest of this page is the full set of keys.
 - **Secrets** in your OS keychain (API keys, bot tokens). A machine with no
   keychain — a headless Linux box, a container — gets `~/.onit/secrets.yaml`
   instead, owner-only permissions, which the container mounts read-only.
+  Writing that file is opt-in even on a keychain-less machine:
+  `ONIT_ALLOW_FILE_SECRETS=1` must be set, or setup refuses and points you at
+  the keychain packages instead.
 
 You can also use environment variables or a project-level YAML config:
 
@@ -479,6 +482,34 @@ per-run choice. `ONIT_LEARN_AUTONOMY` is the level as the spawned MCP servers
 see it, set by OnIt, since a stdio server has no config file of its own.
 
 
+### The memory wiki (`learn.memory:`)
+
+Beside the trajectory store a dreaming pass maintains a per-topic wiki of
+verified facts, staged per session, pruned on a TTL, and injected as an index
+line per page. The wiki is live code behind a switch: default **off** until a
+measured A/B delta says otherwise (docs/MEMORY_PLAN.md §6), so an operator
+must turn it on:
+
+```yaml
+learn:
+  memory:
+    enabled: true          # master switch (default false)
+    path: "~/.onit/memory" # where the wiki lives (default: <learn.path>/memory)
+    ttl_days: 30           # past this since a page's last verification a hit
+                           # downgrades to a hint (minimum 1)
+    prune_after_days: 45   # an untouched page this old is collapsed to its
+                           # newest facts (floored at ttl_days)
+    min_idle_episodes: 1   # idle episodes the dream trigger requires
+```
+
+`enabled` and `path` follow the same file-beats-environment rule as the rest
+of the learn block: the config decides where it speaks, and `ONIT_MEMORY_ENABLED`
+(`1`/`0`) and `ONIT_MEMORY_PATH` fill in where it is silent. The A/B arms of
+the phase 6 gate must sit at the same autonomy level and differ only in this
+switch, which is why the wiki's off position is its own, not the autonomy
+level.
+
+
 ## Speaking the answer aloud (TTS)
 
 A `speak` tool renders text as spoken audio with Kokoro-82M, run locally as
@@ -721,6 +752,7 @@ it would otherwise fill.
 | `OPENWEATHERMAP_API_KEY` | Weather tool (`OPENWEATHER_API_KEY` also read). Without it the weather tool is unavailable. |
 | `GITHUB_TOKEN` | GitHub repository tools. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Web UI OAuth, read from the keychain when the config keys are unset. |
+| `ONIT_ALLOW_FILE_SECRETS` | `1` lets `onit setup` write secrets to `~/.onit/secrets.yaml` (owner-only) when no OS keychain is available. Without it the setup refuses the plaintext file and secrets go to the keychain or environment variables — never a readable file. The container image mounts `secrets.yaml` read-only only when this is set. |
 | `ONIT_DATA_PATH` | Session working directory, propagated to the MCP servers. Set by OnIt from `data_path` (default `~/sandbox`). |
 | `ONIT_DOCUMENTS_PATH` | Corpus directory `local_search` indexes by default. |
 | `ONIT_EMBEDDING_HOST`, `ONIT_EMBEDDING_MODEL` | OpenAI-compatible embedding endpoint; set both to make `local_search` hybrid (BM25 + dense). |
@@ -732,6 +764,8 @@ it would otherwise fill.
 | `ONIT_KOKORO_DIR` | Where the TTS model files are cached. |
 | `ONIT_LEARN` | Learn autonomy level; the one variable that overrides the config file. |
 | `ONIT_LEARN_PATH`, `ONIT_LEARN_REDACT` | Defaults for `learn.path` / `learn.redact_tool_args` where the config is silent; the config wins when it names them. |
+| `ONIT_MEMORY_ENABLED` | `1` switches the learn memory wiki on where `learn.memory.enabled` is unset (`0`/`false`/`off` switch it off); the config wins when it names the key. Default off. |
+| `ONIT_MEMORY_PATH` | Where the memory wiki lives when `learn.memory.path` is unset; the config wins. Default `<learn.path>/memory`. |
 | `ONIT_LEARN_AUTONOMY` | The autonomy level as the spawned MCP servers see it. |
 | `ONIT_EVAL_PATH` | Where the learn loop writes evaluation output (default `<repo>/benchmarks/eval`). |
 | `ONIT_UNRESTRICTED` | Set by `--unrestricted`: the bash tool runs with the container's relaxed policy on the host. Catastrophic operations stay blocked either way. |
