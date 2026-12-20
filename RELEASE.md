@@ -20,8 +20,6 @@ servers, gateways and unused kwargs were removed.
   `ONIT_ALLOW_FILE_SECRETS`, with the keychain as default.
 - **Per-endpoint keys** — setup supports multiple accounts per host/model, and
   `HF_TOKEN`/keychain secrets authenticate HuggingFace endpoints.
-- **Interruptible turns** — bare Enter interrupts a running turn; interrupted
-  turns are saved so nothing is lost.
 
 ### Improvements
 
