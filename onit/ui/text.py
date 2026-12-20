@@ -231,6 +231,7 @@ class ChatUI:
         self._resource_ticker_stop: "threading.Event | None" = None
         self._resource_ticker_lock = threading.Lock()
         self._resource_region_h = 0  # terminal height the scroll region was set for
+        self._painted_lines: list[str] = []  # rows the ticker painted last tick
         # The live screen: the turn's printed output, kept as plain lines so
         # the ticker can repaint the whole screen instead of one bottom row.
         # Captured at the single choke point every Console write flows
@@ -891,14 +892,17 @@ class ChatUI:
     # say at the prompt: for the whole length of a turn -- thinking, tool
     # calls, a long stream -- the usage numbers sat frozen, and everything
     # printed between the top and that frozen footer just kept piling up.
-    # The ticker fixes both: while the turn runs it repaints the *whole
-    # screen* every couple of seconds -- the turn's accumulated transcript
-    # on the rows above, the usage line pinned to the bottom row, nothing
-    # stale in between.  What makes that possible without asking the
-    # terminal anything (a cursor-position round-trip would block the turn
+    # The ticker fixes both: while the turn runs it updates the screen every
+    # couple of seconds -- the turn's accumulated transcript on the rows
+    # above, the usage line pinned to the bottom row, nothing stale in
+    # between.  What makes that possible without asking the terminal
+    # anything (a cursor-position round-trip would block the turn
     # reading stdin) is the capture buffer: every line the turn prints
-    # flows through _CapturingConsole or _raw_write into _screen_lines, and
-    # each tick clears the screen and re-prints the buffer's tail.  A
+    # flows through _CapturingConsole or _raw_write into _screen_lines.  A
+    # tick repaints the transcript tail once (first tick of the turn or a
+    # resize) and after that only rewrites the bottom usage row in place --
+    # new turn output arrives by normal scrolling, so nothing is cleared
+    # and nothing flashes.  A
     # DECSTBM scroll region keeps the bottom row outside the scroll area so
     # a repaint can never push the usage line off, and _stdout_lock
     # serializes each repaint against the turn's own writes.
@@ -1007,14 +1011,20 @@ class ChatUI:
                 break
 
     def _resource_ticker_tick(self) -> None:
-        """One full-screen repaint: transcript above, usage line on the bottom row.
+        """Footer-only refresh: usage line on the bottom row, transcript untouched.
 
         Every UI write path -- Console output and raw token writes alike --
         serializes on ``_stdout_lock``, so the ticker's write is atomic with
         respect to all of them and cannot garble a line, however busy the
-        turn is.  The screen is cleared and the captured transcript re-printed
-        from scratch each tick, so nothing between the header and the footer
-        can ever go stale or pile up.
+        turn is.
+
+        The old tick cleared the screen and re-printed the whole transcript
+        every two seconds, which made the terminal flash on every tick.  The
+        transcript only changes when the turn prints something new -- and
+        when it does, that output *is* the update, already in place.  So a
+        tick now rewrites only the bottom usage row.  A full repaint runs
+        just once per turn (the first tick, which clears any stray prompt
+        output and pins the footer) or after a terminal resize.
         """
         term_w, term_h = self.console.size
         line = self._resource_line(max_width=term_w)
@@ -1026,34 +1036,51 @@ class ChatUI:
             body_lines = list(self._screen_lines)
             partial = self._screen_partial
         with self._stdout_lock:
-            if self._resource_region_h != term_h:
+            resized = self._resource_region_h != term_h
+            if resized:
                 # (Re)set the scroll region to rows 1..h-1, leaving the
                 # bottom row outside it.  Set on first tick and again on
                 # any terminal resize.
                 sys.stdout.write(f"\x1b[1;{max(term_h - 1, 1)}r")
                 self._resource_region_h = term_h
-            # Full repaint: clear everything, home the cursor, re-print the
-            # transcript's tail into the rows above the pinned bottom row.
-            sys.stdout.write("\x1b[H\x1b[2J")
-            body_rows = max(term_h - 1, 1)
-            shown: list[str] = []
-            if partial:
-                shown.append(partial)
-            shown.extend(body_lines)
-            width = max(term_w - 1, 10)
-            wrapped: list[str] = []
-            for text in shown:
-                while len(text) > width:
-                    wrapped.append(text[:width])
-                    text = text[width:]
-                wrapped.append(text)
-            for text in wrapped[-body_rows:]:
-                sys.stdout.write("\x1b[K" + text[:term_w] + "\n")
-            # The last "\n" scrolled one row inside the region, which is
-            # what leaves the bottom row free; pin the usage line there.
+            if resized or not self._painted_lines:
+                # First tick of the turn (or a resize): clear stray prompt
+                # output and paint the transcript tail once, so the rows
+                # above the footer hold the live transcript.
+                sys.stdout.write("\x1b[H\x1b[2J")
+                self._painted_lines = []
+                body_rows = max(term_h - 1, 1)
+                shown: list[str] = []
+                if partial:
+                    shown.append(partial)
+                shown.extend(body_lines)
+                width = max(term_w - 1, 10)
+                wrapped: list[str] = []
+                for text in shown:
+                    while len(text) > width:
+                        wrapped.append(text[:width])
+                        text = text[width:]
+                    wrapped.append(text)
+                self._painted_lines = wrapped[-body_rows:]
+                for text in self._painted_lines:
+                    sys.stdout.write("\x1b[K" + text[:term_w] + "\n")
+            # Every tick: refresh just the usage line, in place, one row.
             sys.stdout.write("\x1b[%d;1H" % term_h)
             sys.stdout.write("\x1b[2K")
             sys.stdout.write(line[:term_w])
+            # Park the cursor back inside the scroll region, at the end of
+            # the last transcript row.  Left on the bottom row it sits
+            # outside the region: the turn's next write (streamed token,
+            # spinner frame, status) lands there, never scrolls, and
+            # interleaves with the usage line -- model feedback mixing
+            # into the resource footer until the next tick repaints.
+            last_row = min(len(self._painted_lines), max(term_h - 1, 1)) or 1
+            col = min(
+                len(self._painted_lines[-1][:term_w]) + 1 if self._painted_lines else 1,
+                term_w,
+            )
+            sys.stdout.write(f"\x1b[{last_row};{col}H")
+            sys.stdout.flush()
             # Park the cursor back inside the scroll region, at the end of
             # the last transcript row.  Left on the bottom row it sits
             # outside the region: the turn's next write (streamed token,
@@ -1077,6 +1104,7 @@ class ChatUI:
             sys.stdout.write("\x1b[r")  # restore full-screen scrolling
             sys.stdout.flush()
         self._resource_region_h = 0
+        self._painted_lines = []  # the screen is wiped; nothing left painted
 
     # ── Context usage display ──────────────────────────────────────
 

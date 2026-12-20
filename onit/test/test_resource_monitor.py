@@ -481,12 +481,13 @@ def test_ticker_full_screen_repaint_keeps_screen_clean():
         time.sleep(0.1)
         with ui._reader_lock:
             out = bytes(ui._reader_buf)
-        # A stop can slice a tick in two -- the reader may catch a full
-        # clear without its repaint.  Replay only through the last
-        # complete tick: everything before the final full-screen clear.
-        cut = out.rfind(b"\x1b[H\x1b[2J")
-        if cut > 0:
-            out = out[:cut]
+        # The ticker's stop joins the tick thread, so the captured output
+        # ends at a complete tick; replay it all -- but strip the trailing
+        # teardown wipe (stop_now clears the screen and resets the region),
+        # which would otherwise blank the replay.
+        end = out.rfind(b"\x1b[H\x1b[2J\x1b[r")
+        if end >= 0:
+            out = out[:end]
         stream.feed(out)
         rows = [screen.display[i] for i in range(len(screen.display))]
         visible = "\n".join(rows)
@@ -599,12 +600,13 @@ def test_tick_wraps_and_trims_to_screen_height():
         time.sleep(0.1)
         with ui._reader_lock:
             out = bytes(ui._reader_buf)
-        # A stop can slice a tick in two -- the reader may catch a full
-        # clear without its repaint.  Replay only through the last
-        # complete tick: everything before the final full-screen clear.
-        cut = out.rfind(b"\x1b[H\x1b[2J")
-        if cut > 0:
-            out = out[:cut]
+        # The ticker's stop joins the tick thread, so the captured output
+        # ends at a complete tick; replay it all -- but strip the trailing
+        # teardown wipe (stop_now clears the screen and resets the region),
+        # which would otherwise blank the replay.
+        end = out.rfind(b"\x1b[H\x1b[2J\x1b[r")
+        if end >= 0:
+            out = out[:end]
         stream.feed(out)
         rows = [screen.display[i] for i in range(len(screen.display))]
         visible = "\n".join(rows)
