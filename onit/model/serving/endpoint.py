@@ -7,7 +7,6 @@ Split out of chat.py in task 2.3 step 2; chat.py re-exports every moved
 name, and the caches remain module-level so identity and lifetime are the
 same as before.
 """
-import asyncio
 import importlib
 import logging
 import os

@@ -8,10 +8,9 @@ chat.py in task 2.3 step 2; chat.py re-exports every moved name.
 import asyncio
 import json
 import logging
-import re
 import time
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Optional
 
 from openai import OpenAIError
 

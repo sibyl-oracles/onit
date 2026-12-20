@@ -18,36 +18,17 @@ Provider is auto-detected from the host URL.
 """
 
 import asyncio
-import dataclasses
-import importlib
 import logging
-import os
-import json
-import re
 import time
-import types
-import uuid
-from datetime import datetime, timezone
-import httpx
-from pathlib import Path
-from openai import AsyncOpenAI, OpenAIError, APITimeoutError, NotFoundError
+from openai import AsyncOpenAI
 from typing import List, Optional, Any
 
 from ...contract.protocol import ChatUIProtocol
 from .verify import (
     DEFAULT_TRUSTED_DOMAINS,
-    REVISION_MAX_TOKENS,
-    THINKING_VERDICT_MAX_TOKENS,
-    VERDICT_MAX_TOKENS,
-    has_tool_evidence,
-    needs_verification,
-    verify_answer,
 )
 
 from .harness import COMPACTION_NOTICE, HarnessTools
-from .balancer import is_ollama_host as _balancer_is_ollama_host
-from .balancer import is_local_ollama_port
-from .retry import RetryPolicy
 
 # Re-exported for backward compatibility: tests and learn/llm import these from chat.
 from .messages import (  # noqa: F401
@@ -148,7 +129,6 @@ from .endpoint import (  # noqa: F401
     CONNECT_TIMEOUT,
     STREAM_STALL_TIMEOUT,
     _HTTPX_FOR_TIMEOUT,
-    _OLLAMA_HTTPX,
     _build_client_timeout,
     _httpx_module,
     _MAX_CONTEXT_CACHE,

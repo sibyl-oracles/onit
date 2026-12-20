@@ -685,7 +685,7 @@ class TestEndpointCaches:
         http.__aenter__ = AsyncMock(return_value=http)
         http.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("onit.model.serving.chat.httpx.AsyncClient", return_value=http):
+        with patch("onit.model.serving.endpoint.httpx.AsyncClient", return_value=http):
             a = await _get_model_max_context("http://h/v1", "EMPTY", "m")
             b = await _get_model_max_context("http://h/v1", "EMPTY", "m")
 
@@ -702,7 +702,7 @@ class TestEndpointCaches:
         http.__aenter__ = AsyncMock(return_value=http)
         http.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("onit.model.serving.chat.httpx.AsyncClient", return_value=http):
+        with patch("onit.model.serving.endpoint.httpx.AsyncClient", return_value=http):
             assert await _get_model_max_context("http://h/v1", "EMPTY", "m") is None
             assert await _get_model_max_context("http://h/v1", "EMPTY", "m") is None
             assert http.get.await_count == 1  # cached for now

@@ -7,7 +7,6 @@ overlap scan, and the in-turn verbatim-degeneration detector.  Split out
 of chat.py in task 2.3 step 2; chat.py re-exports every moved name.
 """
 import json
-import os
 import re
 import types
 from pathlib import Path
