@@ -7,6 +7,8 @@ import sys
 from unittest.mock import patch
 
 import pytest
+
+import onit
 from rich.console import Console, Group
 from rich.panel import Panel
 
@@ -844,7 +846,7 @@ class TestRunStatsLine:
         assert "model stealth/space-bunny-alpha · provider ollama" in out
         # The build that produced the run is named too, so the line is
         # reproducible without knowing which checkout it came from.
-        assert "v0.1.5" in out
+        assert f"v{onit.__version__}" in out
         # The rate stays on the meta line; the stats line does not repeat it.
         assert "100.0 tok/s" not in out.split("tok (")[1]
 

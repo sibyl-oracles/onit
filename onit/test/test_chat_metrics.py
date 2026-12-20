@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+import onit
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from onit.model.serving.chat import (
@@ -1471,12 +1473,12 @@ class TestTokenFooter:
             model="stealth/space-bunny-alpha",
             provider="ollama",
             data_path="/Users/rowel/sandbox",
-            version="0.1.5",
+            version=onit.__version__,
             elapsed=316.6,
         )
         assert line == (
             "model stealth/space-bunny-alpha · provider ollama · "
-            "dir /Users/rowel/sandbox · v0.1.5 · 4,698,819 tok "
+            f"dir /Users/rowel/sandbox · v{onit.__version__} · 4,698,819 tok "
             "(4,665,239 in / 33,580 out) · 316.6s"
         )
 
@@ -1490,7 +1492,7 @@ class TestTokenFooter:
             model="qwen3-coder",
             provider="ollama",
             data_path="/Users/rowel/sandbox",
-            version="0.1.5",
+            version=onit.__version__,
             elapsed=2.0,
         )
         assert line.startswith("session thesis ch3 · model qwen3-coder")

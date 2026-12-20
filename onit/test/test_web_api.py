@@ -12,6 +12,8 @@ import uuid
 
 import pytest
 
+import onit
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from starlette.testclient import TestClient
@@ -1861,7 +1863,7 @@ class TestTokenStatsOnDone:
         assert out["token_stats"] == (
             "session thesis ch3 · model space-bunny-alpha · "
             "provider ollama · "
-            "dir /Users/rowel/sandbox · v0.1.5 · 4,698,819 tok "
+            f"dir /Users/rowel/sandbox · v{onit.__version__} · 4,698,819 tok "
             "(4,665,239 in / 33,580 out) · 316.6s"
         )
         # The counts ship raw too, so a client that wants its own presentation
