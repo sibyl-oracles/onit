@@ -251,6 +251,44 @@ serving:
   result_store: true
 ```
 
+## Resource and scan guards
+
+Every process OnIt spawns — a bash command, an MCP server, a serve-detached
+job — runs under the same defenses (`onit/mcp/servers/tasks/resource_guard.py`),
+because a single numpy import in a spawned script otherwise takes one thread
+per core, and a training loop grabs every GPU on the host:
+
+```bash
+ONIT_MAX_THREADS=8     # cap on OMP/BLAS/MKL/NUMEXPR/VECLIB/BLIS/RAYON thread
+                       # pools in spawned processes; default 4, 0 or "all" for
+                       # no cap. A value set in the parent environment wins.
+ONIT_MAX_GPUS=2        # CUDA_VISIBLE_DEVICES=0..N-1 in spawned processes;
+                       # default 1, "all" or 0 to leave every device visible.
+ONIT_IONICE=idle       # I/O scheduling class for children on Linux — idle
+                       # (class 3) by default; best-effort (class 2) widens it,
+                       # "off" or 0 disables. No-op on macOS and Windows.
+```
+
+A recursive grep streams every byte of the tree it walks, so it is bounded
+twice. First, scans that would cross a network mount — NFS, CIFS, Lustre,
+GPFS, sshfs and the rest — are refused up front, because one recursive grep
+over a 28 TB export once sustained ~300 MB/s of reads and slowed every other
+process on the host. The escapes, in the order usually right: narrow the path
+to a local directory, pass the tool's `allow_network: true` for a scan you
+really want, or set `ONIT_ALLOW_NETWORK_SCAN=1` on a deployment whose data
+lives on NFS by design. Second, the bytes a scan pulls are rate-capped through
+`pv -q -L <n>m |` when `pv`(1) is installed:
+
+```bash
+ONIT_MAX_SCAN_MBPS=100   # ceiling in MB/s; default 50, "off"/"0" to uncap.
+                         # Without pv(1) the scan runs uncapped and says so.
+```
+
+The grep tool's other guardrails are structural rather than tunable: binary
+files are never opened, the file set defaults to text extensions, and results
+are capped — see docs/TOOLS.md.
+
+
 ## Code as action
 
 ```yaml
@@ -710,6 +748,11 @@ it would otherwise fill.
 | `ONIT_GA_MEASUREMENT_ID` | Google Analytics 4 ID for the web UI (`web_ga_measurement_id` in the config wins). |
 | `ONIT_SETTINGS` | Path to the bash tool's settings file — the permission rules above. Naming one enforces it in every mode, terminal included. |
 | `ONIT_ALLOWED_COMMANDS` | Comma-separated extension of the bash tool's curated default command allowlist (see `onit/mcp/servers/tasks/os/bash/command_policy.py`); `permissions.allowedCommands` in the settings file above widens it the same way. |
+| `ONIT_MAX_THREADS` | Cap on OMP/BLAS/MKL/NUMEXPR/VECLIB/BLIS/RAYON thread pools in every spawned process (default 4; `0` or `all` = no cap). A value set in the parent environment wins. See *Resource and scan guards*. |
+| `ONIT_MAX_GPUS` | How many CUDA devices spawned processes see, via `CUDA_VISIBLE_DEVICES` (default 1; `all` or `0` = every device). |
+| `ONIT_IONICE` | I/O scheduling class for spawned processes on Linux: `best-effort` for class 2, idle (class 3) by default, `off` or `0` disables. |
+| `ONIT_MAX_SCAN_MBPS` | Byte-rate ceiling in MB/s for recursive scans, enforced through `pv -q -L` when `pv`(1) is installed (default 50; `off`/`0` uncaps). |
+| `ONIT_ALLOW_NETWORK_SCAN` | `1` lets recursive scans cross network mounts (NFS, CIFS, Lustre, …) — for a deployment whose data lives on NFS by design. |
 
 ## Benchmark environment variables
 
@@ -730,5 +773,7 @@ through.
 
 A few more (`ONIT_STDIO_SPAWNED`, `ONIT_WEB_UI`, `ONIT_CONTAIN_THRESHOLD`,
 `ONIT_CONTAIN_WINDOW`, `ONIT_TARGET_ENV_BIN`, `ONIT_FILE_SERVER_URL`,
-`ONIT_GITHUB_TOKEN_FILE`, `ONIT_SESSION_ID`) are set by OnIt for its own
-subprocesses and are not meant to be set by hand.
+`ONIT_GITHUB_TOKEN_FILE`, `ONIT_SESSION_ID`, `ONIT_TREE_PID`) are set by OnIt
+for its own subprocesses and are not meant to be set by hand — `ONIT_TREE_PID`
+stamps every spawned process so the resource monitor can still attribute a job
+after the intermediate shell exits and the kernel reparents it to init.
