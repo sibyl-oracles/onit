@@ -33,8 +33,9 @@ serving:
   # num_ctx: 32768  # Ollama only: context window (prompt+output). Ollama defaults this
   #                 # to 2048, which truncates long answers. Auto-sized from the model's
   #                 # native window (capped at max(max_tokens*2, 1000000)) when unset.
-  # host2: http://localhost:8001/v1  # second server for load balancing (or ONIT_HOST2)
-  # model2:  # model on host2; auto-detected when unset
+  # host2/model2 (and ONIT_HOST2) are no longer read: a second server goes in
+  # a serving.endpoints list now, and an old config carrying the legacy keys
+  # gets one stderr warning per key, once per run. See MODEL_SERVING.md.
   # load_balancer: sticky  # sticky | round_robin | random | least_busy
   # Ollama endpoints only serve while no vLLM/OpenRouter endpoint is healthy.
   # Set false (or pass --no-ollama-fallback-only) to load-balance across them.
@@ -155,9 +156,13 @@ serving:
 # switch per feature, raised one rung at a time (see docs/SELF_IMPROVEMENT.md):
 #   off       nothing is recorded, nothing is injected
 #   observe   trajectories are recorded; nothing is injected   (default)
-#   adapt     recalled episodes and the playbook are injected  (not yet built)
-#   extend    validated skills are served as tools             (not yet built)
+#   adapt     recalled episodes and the playbook are injected
+#   extend    validated skills are served as tools
 #   evolve    scaffold variants may be proposed                (not yet built)
+#
+# A config asking for a rung that does not exist yet gets the highest
+# implemented rung rather than the lowest -- degrading a request to `observe`
+# would silently turn "remember this" into "do nothing".
 #
 # At `observe` every request is byte-for-byte what it would have been with this
 # off; the only difference is a JSONL line per task under `path` recording what

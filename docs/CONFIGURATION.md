@@ -70,6 +70,13 @@ serving:
   # model: auto-detected from endpoint. Set explicitly for OpenRouter:
   # model: google/gemini-2.5-pro
   think: true          # reasoning before answering; --no-think turns it off
+  # With think on, also reason on the turns that only pick a tool. Default
+  # false: keep the deliberation for the opening turn, where the approach is
+  # decided, and drop it for the rest of the loop - the final answer included.
+  # think_tool_turns: false
+  # Context window. Auto-detected from vLLM; Ollama is asked for the model's
+  # native window; 1M assumed when neither can say:
+  # max_context_tokens: 1000000
   # Per-UI overrides. A web run inherits everything above, exactly as the
   # terminal does; anything named here applies to the browser only.
   # web:
@@ -105,7 +112,15 @@ serving:
   # the second server is ignored — move the pair into serving.endpoints
   # (see MODEL_SERVING.md). The top-level `a2a:` and `gateway:` keys are
   # warned about the same way: both features were removed in 0.1.5, and an
-  # old config file carrying them gets one stderr line per key, once per run.
+  # old config file carrying them gets one stderr line per key, once per run:
+  #
+  #   Warning: config serving.host2 is deprecated and does nothing.
+  #            Replaced by: a serving.endpoints entry.
+  #
+  # Deprecated CLI flags behave the same way -- they keep parsing so a script
+  # already passing one does not die on an argparse exit 2, and every run
+  # that passes one says so on stderr, with a pointer at what replaced it
+  # (see docs/CLI.md, "Deprecated flags").
 
 verbose: false
 timeout: 600
@@ -142,6 +157,16 @@ mcp:
       module: tasks.tools
       profile: net
       enabled: true
+    # Skills the agent promoted for itself (docs/SELF_IMPROVEMENT.md 4.4).
+    # Disabled by default: the autonomy level has to be `extend` before a
+    # skill may be served at all, and the level check lives in the server,
+    # not here - a stdio server has no config of its own, so the level
+    # arrives as ONIT_LEARN_AUTONOMY in its environment.
+    # - name: SkillsMCPServer
+    #   description: Skills the agent promoted for itself
+    #   transport: stdio
+    #   module: onit.mcp.servers.tasks.skills
+    #   enabled: false
 ```
 
 Every default server is a subprocess of the OnIt that started it, spoken to
