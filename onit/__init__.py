@@ -16,7 +16,7 @@ triggers the import, so ``from onit import OnIt`` still works everywhere, and
 any heavy import and is read by ``onit/ui/text.py`` at runtime.
 """
 
-__version__ = "0.1.5"
+__version__ = "0.1.6a"
 
 __all__ = ["__version__", "OnIt"]
 
