@@ -25,10 +25,17 @@ import pytest
 
 PACKAGE = Path(__file__).resolve().parent.parent
 
-#: Harness modules: the agent loop and the serving layer beneath it.
+#: Harness modules: the agent loop, the serving layer beneath it, and every
+#: other package module that must name the contract instead of a front end.
+#: ``onit/ui/`` IS the front end; ``onit/contract/`` is the shared seam;
+#: ``onit/test/`` imports front ends to test them.
 HARNESS_MODULES = [
     PACKAGE / "onit.py",
-    *sorted((PACKAGE / "model" / "serving").glob("*.py")),
+    *sorted(
+        p
+        for p in PACKAGE.rglob("*.py")
+        if "/ui/" not in str(p) and "/contract/" not in str(p) and "/test/" not in str(p)
+    ),
 ]
 
 #: The one package both sides may import.
@@ -68,10 +75,14 @@ def _module_level_imports(tree: ast.Module):
 def _resolves_to_ui(name: str) -> bool:
     """Whether an import name reaches the UI package.
 
-    Handles both absolute (``onit.ui.text``) and relative (``.ui.text``,
-    ``..ui``) spellings, since ``onit.py`` uses the relative form.
+    Handles all four spellings the harness could reach a front end by:
+    absolute (``onit.ui.text``, and the bare package ``onit.ui``), relative
+    (``.ui.text``, ``..ui``), and a plain ``from onit import ui`` — which
+    arrives as the module ``onit`` with the imported name ``ui``.
     """
     cleaned = name.lstrip(".")
+    if cleaned.startswith("onit."):
+        cleaned = cleaned[len("onit."):]
     return cleaned == "ui" or cleaned.startswith("ui.")
 
 
@@ -114,3 +125,88 @@ def test_ui_settings_is_the_declared_surface():
 
     fields = set(UISettings.__dataclass_fields__)
     assert fields == {"config_data", "background_checks", "cancel_background_check"}
+
+
+# ── The attribute surface: chat_ui.<attr> must be declared ─────────────────
+
+
+def _protocol_members(cls) -> set[str]:
+    """Every member a Protocol class names: methods, properties, annotations."""
+    import inspect
+
+    members = set()
+    src = inspect.getsource(cls)
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            members.add(node.name)
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            members.add(node.target.id)
+    return members
+
+
+#: Attribute reads/writes on ``chat_ui``/``ui`` that are not part of either
+#: protocol.  Each entry must be a wired-back reference (the UI holds the
+#: agent, not the reverse) or a deliberate, commented exception — never a
+#: new way for the harness to reach into a front end.
+_UI_ATTR_ALLOWLIST = {
+    # The UI holds the agent in web mode, so a request can reach the agent's
+    # own state.  Wiring, not surface: nothing about the front end is read.
+    "_onit",
+    # Probed capability, not a guarantee: only the web server has an event
+    # loop to hand over, so the shell asks hasattr(chat_ui, "launch") first.
+    # Declaring it on ChatUIProtocol would make the terminal UI a non-member
+    # of its own protocol.
+    "launch",
+}
+
+
+def test_chat_ui_attribute_uses_are_declared():
+    """The harness touches no chat_ui attribute the protocols do not name.
+
+    The runtime conformance tests cover the happy path; this closes the
+    static gap — a new ``chat_ui.some_new_hook`` call compiles and then
+    crashes at runtime on a UI that never grew the hook.  Here it fails
+    the build with the offending attribute and where it was used.
+    """
+    from onit.contract.protocol import ChatShellProtocol, ChatUIProtocol
+
+    declared = _protocol_members(ChatUIProtocol) | _protocol_members(ChatShellProtocol)
+    offenders: list[tuple[str, str, int]] = []
+    for path in HARNESS_MODULES:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id in ("chat_ui", "ui")
+            ):
+                if node.attr not in declared and node.attr not in _UI_ATTR_ALLOWLIST:
+                    offenders.append((path.name, node.attr, node.lineno))
+    assert not offenders, (
+        "The harness touches chat_ui attributes the protocols do not declare: "
+        f"{offenders}.  Add the member to onit/contract/protocol.py (or the "
+        "shell protocol), guard it with getattr if it is a genuine capability, "
+        "or wire it back through _onit if it belongs to the agent."
+    )
+
+
+def test_chat_ui_attribute_uses_on_self_are_declared():
+    """Same boundary for ``self.chat_ui.<attr>`` reads and writes."""
+    from onit.contract.protocol import ChatShellProtocol, ChatUIProtocol
+
+    declared = _protocol_members(ChatUIProtocol) | _protocol_members(ChatShellProtocol)
+    offenders: list[tuple[str, str, int]] = []
+    for path in HARNESS_MODULES:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Attribute)
+                and node.value.attr == "chat_ui"
+            ):
+                if node.attr not in declared and node.attr not in _UI_ATTR_ALLOWLIST:
+                    offenders.append((path.name, node.attr, node.lineno))
+    assert not offenders, (
+        "The harness touches self.chat_ui attributes the protocols do not "
+        f"declare: {offenders}.  Same rule as the bare chat_ui scan."
+    )

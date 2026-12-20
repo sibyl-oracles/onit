@@ -5,8 +5,9 @@ the configuration (to decide whether ratings are recorded, where the
 trajectory store lives, which model is configured), the table of fact-checks
 still running behind an answer, and the ability to cancel one.  Before this
 existed, ``onit/ui/api.py`` reached for all three with ``getattr`` on the
-agent object \u2014 six call sites, each one a guess at an attribute name that
-no test would catch if the harness renamed it.
+agent object \u2014 seven call sites (six ``_settings()`` reads plus the
+getattr fallback that builds one by hand), each one a guess at an attribute
+name that no test would catch if the harness renamed it.
 
 ``UISettings`` turns those guesses into a declared surface.  The harness
 builds one and hands it over; a front end reads it and never touches the

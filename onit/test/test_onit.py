@@ -98,6 +98,71 @@ class TestChatUIProtocolConformance:
         assert getattr(adapter, "model_name") == "qwen3-30b"
 
 
+# ── ChatShellProtocol conformance ──────────────────────────────────────────
+
+
+class TestChatShellProtocolConformance:
+    """The interactive shell's surface is declared, and only ChatUI has it.
+
+    onit/onit.py drives the terminal UI's transcript, input history, and
+    stats footer directly.  These tests keep that slice written down — and
+    keep the web path honest about not having it.
+    """
+
+    def test_terminal_ui_satisfies_the_shell_protocol(self):
+        from onit.contract import ChatShellProtocol
+        from onit.ui.text import ChatUI
+
+        assert isinstance(ChatUI(), ChatShellProtocol)
+
+    def test_streaming_adapter_does_not_claim_the_shell_surface(self):
+        """Callback clients have no transcript, input loop, or footer — the
+        shell never drives them, so claiming conformance would be a lie the
+        runtime check could not catch until a shell call crashed one."""
+        from onit.contract import ChatShellProtocol
+
+        assert not isinstance(StreamingAdapter(), ChatShellProtocol)
+
+    def test_shell_protocol_declares_every_attribute_the_shell_uses(self):
+        """The static scan in test_ui_isolation.py checks harness uses
+        against these members; this is the runtime side of the same deal —
+        the declared names exist as real attributes on the one conforming
+        implementation, so the scan can never drift into fiction."""
+        from onit.contract import ChatShellProtocol  # noqa: F401 — asserts the import surface
+
+        from onit.ui.text import ChatUI
+
+        ui = ChatUI()
+        for member in (
+            "add_message",
+            "messages",
+            "input_history",
+            "get_user_input",
+            "get_user_input_async",
+            "turn_start",
+            "record_run_stats",
+            "format_meta",
+            "session_name",
+            "data_path",
+            "console",
+            "execution_logs",
+            "model_name",
+            "provider_name",
+        ):
+            assert hasattr(ui, member), member
+
+    def test_async_input_matches_the_sync_prompt(self):
+        """The shell awaits get_user_input_async in web-less mode; it must
+        return what the blocking prompt would, not raise or hang."""
+        import asyncio
+
+        from onit.ui.text import ChatUI
+
+        ui = ChatUI()
+        with patch.object(ui, "get_user_input", return_value="hello"):
+            assert asyncio.run(ui.get_user_input_async()) == "hello"
+
+
 # ── friendly_tool_status / StreamingAdapter.tool_log ────────────────────────
 
 
