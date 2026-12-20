@@ -87,6 +87,21 @@ spellings of `--new-session`.
 Naming a session and resuming another in the same command is refused with a
 pointer to `onit sessions --rename`, rather than silently dropping one of them.
 
+### Deprecated flags
+
+The older spellings above still parse — a flag a script already passes should
+not die on an argparse exit 2 — but they no longer do anything, and every run
+that passes one says so on stderr:
+
+```text
+Warning: sessions --tag is deprecated and does nothing. Replaced by: --rename (also spelled 'onit rename').
+```
+
+Each warning names what replaced the thing, when something did. The same
+covers the hidden `sessions` flags (`--limit`, `--include-empty`, `--all`,
+`--rebuild`, `--clear`, `--tag`) and the legacy session spellings
+(`--restart-session`, `--name`, `--name-session`, `--session-limit`).
+
 ## `onit sessions`
 
 List and manage saved sessions.
@@ -136,7 +151,8 @@ deleting -- hiding them left them with no `#` to delete them by. The old
 `--limit` and `--include-empty` flags are gone for that reason: with nothing
 filtered and nothing truncated, a `#` is simply the line it was printed next
 to. Both still parse, so an old script keeps running, but neither does
-anything. The Name column is not truncated either: a name cut short is not the
+anything — and the run now says so (see Deprecated flags above). The Name
+column is not truncated either: a name cut short is not the
 name, and the ones that need the room are the ones that differ only at the end.
 
 `--delete-empty` is for the other kind of clutter: sessions that were opened and

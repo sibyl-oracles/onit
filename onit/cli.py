@@ -153,6 +153,57 @@ def _ensure_mcp_servers(config_data: dict, log_level="ERROR"):
 WEB_SERVING_DEFAULTS: dict = {}
 
 
+# --- Deprecated surface (3.3) -------------------------------------------------
+# Flags and config keys that no longer do anything keep parsing so a script or
+# a muscle-memory habit does not die on an argparse exit 2 -- but they must not
+# be consumed in silence.  One helper, one wording, so the "what replaced this"
+# pointer is always present.
+
+_DEPRECATIONS = {
+    # sessions subcommand: the listing shows every row, so these had nothing
+    # left to configure even before they were hidden.
+    "sessions --limit": "nothing -- the listing is unfiltered now",
+    "sessions --include-empty": "--all is the behaviour now (empty sessions are listed)",
+    "sessions --all": "nothing -- the listing is unfiltered now",
+    "sessions --rebuild": "--rebuild-index",
+    "sessions --clear": "--delete-all",
+    "sessions --tag": "--rename (also spelled 'onit rename')",
+    "rename --session-limit / --limit": "nothing -- the listing is unfiltered now",
+    # session flags: one --session family now.
+    "--restart-session": "--new-session [NAME] (or --session NAME)",
+    "--name-session / --name": "--new-session [NAME]",
+    "--session-limit": "nothing -- the listing is unfiltered now",
+    # config keys whose feature was removed in 0.1.5.
+    "config a2a:": "nothing -- the A2A server was removed (git history holds it)",
+    "config gateway:": "nothing -- the gateways were removed (git history holds them)",
+}
+
+_DEPRECATION_WARNED: set[str] = set()
+
+
+def _warn_deprecated(what: str) -> None:
+    """Say once per run that *what* is deprecated and what replaced it."""
+    if what in _DEPRECATION_WARNED:
+        return
+    _DEPRECATION_WARNED.add(what)
+    replacement = _DEPRECATIONS.get(what)
+    tail = f" Replaced by: {replacement}." if replacement else ""
+    print(f"Warning: {what} is deprecated and does nothing.{tail}", file=sys.stderr)
+
+
+def _scan_deprecated_config(config_data: dict) -> None:
+    """Warn on legacy config keys this build ignores."""
+    if "a2a" in config_data:
+        _warn_deprecated("config a2a:")
+    if "gateway" in config_data:
+        _warn_deprecated("config gateway:")
+    serving = config_data.get("serving")
+    if isinstance(serving, dict):
+        for key in ("host2", "model2", "host2_key"):
+            if serving.get(key):
+                _warn_deprecated(f"config serving.{key}")
+
+
 def _apply_web_serving_defaults(config_data: dict, is_web: bool):
     """Apply :data:`WEB_SERVING_DEFAULTS`, then ``serving.web``, to a web run.
 
@@ -2128,6 +2179,9 @@ def _parse_and_resolve_config(args: argparse.Namespace) -> dict:
         _merge_base(config_data, setup_data)
         config_data = setup_data
 
+    # 3.3: legacy config keys say their piece before anything consumes them.
+    _scan_deprecated_config(config_data)
+
     # Map top-level CLI flags that still exist
     for arg_name, config_key in [
         ("verbose", "verbose"),
@@ -2471,6 +2525,28 @@ def _run_doctor(args: argparse.Namespace, config_data: dict) -> int:
 def main():
     parser = _build_parser()
     args = parser.parse_args(_recover_subcommand(sys.argv[1:], parser))
+
+    # 3.3: hidden spellings that still parse must not pass in silence.
+    _argv = sys.argv[1:]
+    for _flag, _what in [
+        ("--restart-session", "--restart-session"),
+        ("--name-session", "--name-session / --name"),
+        ("--name", "--name-session / --name"),
+        ("--session-limit", "--session-limit"),
+    ]:
+        if _flag in _argv:
+            _warn_deprecated(_what)
+    if args.command == "sessions":
+        for _flag, _what in [
+            ("--limit", "sessions --limit"),
+            ("--include-empty", "sessions --include-empty"),
+            ("--all", "sessions --all"),
+            ("--rebuild", "sessions --rebuild"),
+            ("--clear", "sessions --clear"),
+            ("--tag", "sessions --tag"),
+        ]:
+            if _flag in _argv:
+                _warn_deprecated(_what)
 
     # --container: re-exec the whole process inside a hardened Docker container.
     # Must happen before any config load or server setup touches the host.

@@ -103,7 +103,9 @@ serving:
   # Legacy: serving.host2 / model2 / host2_key (and the ONIT_HOST2 env var)
   # are no longer read. A config that still carries them is warned about and
   # the second server is ignored — move the pair into serving.endpoints
-  # (see MODEL_SERVING.md).
+  # (see MODEL_SERVING.md). The top-level `a2a:` and `gateway:` keys are
+  # warned about the same way: both features were removed in 0.1.5, and an
+  # old config file carrying them gets one stderr line per key, once per run.
 
 verbose: false
 timeout: 600
