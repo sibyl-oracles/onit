@@ -2761,6 +2761,18 @@ class ChatUI:
             except KeyboardInterrupt:
                 return "\\bye"
 
+    async def get_user_input_async(self) -> str:
+        """The shell's async entry to the prompt, off the event loop.
+
+        The terminal prompt is blocking I/O — it owns the console while it
+        waits — so the shell runs it in an executor thread and this simply
+        names that hop.  The web UI overrides the *concept*, not this
+        method: its input arrives per-session over SSE and never routes
+        through the shell loop at all.
+        """
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self.get_user_input)
+
 
 def main():
     """Entry point"""

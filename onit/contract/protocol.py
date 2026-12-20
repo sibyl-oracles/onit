@@ -23,11 +23,25 @@ not guarantees — a UI without ``ask_approval`` simply cannot approve a
 gated command, and chat() must refuse rather than crash.  Declaring them
 here would promise what half the implementations cannot deliver.
 
-``model_name`` is an attribute, not a method: chat() writes the resolved
-model name onto the UI so the interface can label answers with it.
+``model_name`` and ``provider_name`` are attributes, not methods: chat()
+writes the resolved model id and the answering endpoint's provider label
+onto the UI so the interface can label answers with them.
+
+Beyond this protocol sits a second, smaller audience: the interactive
+shell in ``onit/onit.py`` reads and writes a handful of members the run
+loop never touches — the transcript (``add_message``, ``messages``), the
+input history and prompt (``input_history``, ``get_user_input``,
+``get_user_input_async``), the stats footer (``turn_start``,
+``record_run_stats``, ``format_meta``), and the per-UI facts
+(``session_name``, ``data_path``, ``console``, ``execution_logs``).
+``ChatShellProtocol``, below, names that surface for a front end that
+plays the interactive loop — today only the terminal UI.  ``launch`` and
+``notice`` remain deliberately undeclared: both are capabilities the
+shell probes with ``hasattr``/``getattr``, because half the
+implementations cannot deliver them.
 """
 
-from typing import Protocol, runtime_checkable
+from typing import Any, Literal, Mapping, Protocol, Sequence, runtime_checkable
 
 
 @runtime_checkable
@@ -37,7 +51,11 @@ class ChatUIProtocol(Protocol):
     Implementations: ChatUI (onit/ui/text.py), StreamingAdapter
     (onit/onit.py).  WebApiUI (onit/ui/api.py) never reaches chat() — it
     serves only the onit.py subset (add_message, add_log, tool_log,
-    tool_progress, console, launch) — so it does not implement this.
+    tool_progress, console, launch) — so it does not implement this.  One caller, agent_session,
+    does pass the shell's ``self.chat_ui`` into chat(); in web mode that
+    object is a StreamingAdapter, and the client_to_agent loop that would
+    hand over a WebApiUI is never started in web mode, so the claim holds
+    on every path that can run.
     """
 
     # ── streaming ────────────────────────────────────────────────────
@@ -77,3 +95,62 @@ class ChatUIProtocol(Protocol):
 
     # ── attributes ───────────────────────────────────────────────────
     model_name: str
+    # Short endpoint label for the stats footer, set by chat() alongside
+    # model_name.  Declared here so a UI without a chat() of its own can
+    # still name the provider that answered.
+    provider_name: str
+
+
+@runtime_checkable
+class ChatShellProtocol(ChatUIProtocol, Protocol):
+    """Everything the interactive shell may call on a UI it drives.
+
+    ``onit/onit.py`` builds the front end itself and then reads and writes
+    a slice of it the run loop never sees: the transcript, the input
+    history and prompt, the stats footer, and the per-UI facts.  This
+    protocol names that slice so the shell's expectations are written down
+    \u2014 and so a front end that wants to play the interactive loop (a native
+    app, a REPL) knows the full surface before it crashes on one.
+
+    Implementations: ChatUI (onit/ui/text.py) \u2014 the only front end that
+    plays the loop today.  StreamingAdapter and WebApiUI deliberately do
+    not: the web path drives tasks through callbacks and SSE, not through
+    a shared shell loop, and declares no shell surface.
+
+    Still probed, not declared:
+    - ``launch`` \u2014 only the web server has an event loop to hand over;
+      the terminal UI is already running one.
+    - ``notice`` \u2014 a run-event channel; front ends without a log panel
+      have nothing to route it to.
+    """
+
+    # \u2500\u2500 transcript \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+    def add_message(
+        self, role: Literal["user", "assistant", "system"], response: str, elapsed: str = ""
+    ) -> None: ...
+    @property
+    def messages(self) -> Sequence[Any]: ...
+
+    # \u2500\u2500 input \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+    # Arrow-key history for the prompt; append-only from the shell's side
+    # (a resumed session pre-fills it from the JSONL it just loaded).
+    input_history: Sequence[str]
+    def get_user_input(self) -> str: ...
+    async def get_user_input_async(self) -> str: ...
+
+    # \u2500\u2500 stats footer \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+    def turn_start(self) -> None: ...
+    def record_run_stats(
+        self, metrics: dict | None = None, *, elapsed: float | None = None, token_rate: bool = True
+    ) -> str: ...
+    def format_meta(self, elapsed_secs: float, tok_s: float = 0.0) -> str: ...
+
+    # \u2500\u2500 per-UI facts \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+    # The session label for the footer, written by the shell; the data dir
+    # a UI saves code files under, written when a run produced some; the
+    # console the shell prints its own banners through; and the run-event
+    # log a UI keeps for post-hoc error display.
+    session_name: str
+    data_path: str
+    console: Any
+    execution_logs: Sequence[Mapping[str, Any]]
