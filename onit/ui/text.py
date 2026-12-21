@@ -232,6 +232,8 @@ class ChatUI:
         self._resource_ticker_lock = threading.Lock()
         self._resource_region_h = 0  # terminal height the scroll region was set for
         self._painted_lines: list[str] = []  # rows the ticker painted last tick
+        self._park_row = 1  # row the ticker last parked the turn's cursor on
+        self._screen_new_rows = 0  # rows the turn emitted since the last tick
         # The live screen: the turn's printed output, kept as plain lines so
         # the ticker can repaint the whole screen instead of one bottom row.
         # Captured at the single choke point every Console write flows
@@ -933,6 +935,8 @@ class ChatUI:
             if not self._resource_monitor or self._resource_monitor is False:
                 return
             self._resource_region_h = 0  # force a fresh region on first tick
+            self._park_row = 1
+            self._screen_new_rows = 0
             self._screen_capture_on = True  # transcript starts feeding the buffer
             self._screen_lines.clear()
             self._screen_partial = ""
@@ -992,6 +996,11 @@ class ChatUI:
             for line in lines:
                 if line:
                     self._screen_lines.append(line)
+                    # Counted for the ticker's cursor park: each completed
+                    # line is one row the terminal scrolled down since the
+                    # last tick.  (CR rewrites — spinner frames — never
+                    # reach here as new lines, so they do not advance it.)
+                    self._screen_new_rows += 1
 
     def _resource_ticker_supported(self) -> bool:
         """True only when stdout is a real terminal we can set a region on."""
@@ -1049,6 +1058,8 @@ class ChatUI:
                 # above the footer hold the live transcript.
                 sys.stdout.write("\x1b[H\x1b[2J")
                 self._painted_lines = []
+                # After painting the tail, the transcript ends at its last row.
+                self._park_row = len(self._painted_lines) or 1
                 body_rows = max(term_h - 1, 1)
                 shown: list[str] = []
                 if partial:
@@ -1068,18 +1079,27 @@ class ChatUI:
             sys.stdout.write("\x1b[%d;1H" % term_h)
             sys.stdout.write("\x1b[2K")
             sys.stdout.write(line[:term_w])
-            # Park the cursor back inside the scroll region, at the end of
-            # the last transcript row.  Left on the bottom row it sits
-            # outside the region: the turn's next write (streamed token,
-            # spinner frame, status) lands there, never scrolls, and
-            # interleaves with the usage line -- model feedback mixing
-            # into the resource footer until the next tick repaints.
-            last_row = min(len(self._painted_lines), max(term_h - 1, 1)) or 1
-            col = min(
-                len(self._painted_lines[-1][:term_w]) + 1 if self._painted_lines else 1,
-                term_w,
-            )
-            sys.stdout.write(f"\x1b[{last_row};{col}H")
+            # Park the cursor where the turn's next write belongs.  The
+            # transcript is not repainted per tick, but the turn's writes
+            # since the last tick have scrolled the real terminal down:
+            # parking at the first-tick snapshot's stale position would jump
+            # the cursor back UP every two seconds, so agent-task updates
+            # read as a redraw from the top instead of text scrolling down
+            # above a fixed footer.  _screen_note counts the rows the turn
+            # emitted since the previous tick (complete lines only -- a CR
+            # rewrite like a spinner frame replaces, never advances); the
+            # park position advances by that count, clamped to the region's
+            # last row, where further writes keep scrolling naturally.
+            park_row = min(self._park_row + self._screen_new_rows, max(term_h - 1, 1))
+            self._park_row = park_row
+            self._screen_new_rows = 0
+            if partial:
+                # The turn's last write has no trailing newline: the cursor
+                # belongs mid-row, where the next token continues the line.
+                col = min(len(partial) % max(term_w - 1, 10) + 1, term_w)
+            else:
+                col = 1
+            sys.stdout.write(f"\x1b[{park_row};{col}H")
             sys.stdout.flush()
 
     def _resource_ticker_clear(self) -> None:
@@ -1095,6 +1115,8 @@ class ChatUI:
             sys.stdout.flush()
         self._resource_region_h = 0
         self._painted_lines = []  # the screen is wiped; nothing left painted
+        self._park_row = 1
+        self._screen_new_rows = 0
 
     # ── Context usage display ──────────────────────────────────────
 

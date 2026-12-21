@@ -507,6 +507,63 @@ def test_ticker_full_screen_repaint_keeps_screen_clean():
         sys.stdout = old_stdout
 
 
+def test_ticker_park_follows_turn_output_not_first_tick_snapshot():
+    """Turn output between ticks scrolls down; ticks never jump the cursor up.
+
+    The reported bug: the tick parked the cursor at the row the *first*
+    tick painted, so once agent-task updates scrolled the real terminal
+    down, every 2s tick moved the cursor back UP -- the screen read as a
+    redraw from the top with the footer stuck, instead of text scrolling
+    down above a fixed usage row.  Replayed through pyte: after several
+    ticks with output arriving between them, the newest line must sit
+    below the older ones and above the bottom usage row.
+    """
+    import pyte
+
+    ui, master, old_stdout = _pty_ui()
+    try:
+        ui._TICKER_INTERVAL_S = 0.3
+        assert ui._resource_ticker_supported()
+        ui._resource_ticker_start()
+        # Output trickling in across several ticks, exactly the agent-task
+        # cadence: a tool call, its result, the next step, seconds apart.
+        for i in range(12):
+            ui.console.print(f"agent step {i:02d}")
+            time.sleep(0.35)  # > one tick interval
+        ui._resource_ticker_stop_now()
+
+        screen = pyte.Screen(80, 24)
+        stream = pyte.ByteStream(screen)
+        ui._reader_stop.set()
+        time.sleep(0.1)
+        with ui._reader_lock:
+            out = bytes(ui._reader_buf)
+        end = out.rfind(b"\x1b[H\x1b[2J\x1b[r")
+        if end >= 0:
+            out = out[:end]
+        stream.feed(out)
+        rows = [screen.display[i] for i in range(len(screen.display))]
+        visible = "\n".join(rows)
+        # The newest step is on screen, above the pinned usage row.
+        assert "agent step 11" in visible, f"newest step missing:\n{visible}"
+        assert "sys " in rows[-1], f"usage line not pinned to bottom: {rows[-1]!r}"
+        step_rows = [i for i, r in enumerate(rows) if "agent step" in r]
+        assert step_rows, f"no transcript rows on screen:\n{visible}"
+        # Newest must be the lowest transcript row: output scrolled DOWN.
+        last = max(step_rows)
+        assert "agent step 11" in rows[last], (
+            f"newest step not the lowest transcript row; rows on screen: "
+            f"{[rows[i] for i in step_rows]}"
+        )
+        # And it must be above the usage row, not pushed under it.
+        assert last < len(rows) - 1, "transcript row landed on the usage row"
+    finally:
+        ui._resource_ticker_stop_now()
+        ui._reader_stop.set()
+        ui._resource_monitor.stop()
+        sys.stdout = old_stdout
+
+
 def test_screen_capture_buffers_console_output():
     """Console writes land in the buffer as plain, escape-free lines."""
     from onit.ui.text import ChatUI
