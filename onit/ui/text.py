@@ -1081,16 +1081,6 @@ class ChatUI:
             )
             sys.stdout.write(f"\x1b[{last_row};{col}H")
             sys.stdout.flush()
-            # Park the cursor back inside the scroll region, at the end of
-            # the last transcript row.  Left on the bottom row it sits
-            # outside the region: the turn's next write (streamed token,
-            # spinner frame, status) lands there, never scrolls, and
-            # interleaves with the usage line -- model feedback mixing
-            # into the resource footer until the next tick repaints.
-            last_row = min(len(wrapped), body_rows) or 1
-            col = min(len(wrapped[-1][:term_w]) + 1 if wrapped else 1, term_w)
-            sys.stdout.write(f"\x1b[{last_row};{col}H")
-            sys.stdout.flush()
 
     def _resource_ticker_clear(self) -> None:
         """Erase the live screen and give the terminal back its full
