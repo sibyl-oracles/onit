@@ -384,8 +384,81 @@ def _inject_github_credentials(env: dict, tmp_dir: str) -> None:
         env["ONIT_GITHUB_TOKEN_FILE"] = token_file
         env["GIT_ASKPASS"] = askpass
         env["GIT_TERMINAL_PROMPT"] = "0"
+        _force_github_token_authority(env)
+        _inject_git_identity(env)
 
     _disable_git_credential_store(env)
+
+
+def _force_github_token_authority(env: dict) -> None:
+    """Make the resolved token the authority for github.com, not a fallback.
+
+    Git consults configured credential helpers (osxkeychain, store, ...)
+    *before* falling back to GIT_ASKPASS.  When the token arrives only as the
+    GITHUB_TOKEN env var and some helper answers for github.com with a stale
+    or unrelated entry, git authenticates with that entry and never calls the
+    askpass — the user then has to "explicitly indicate the token" even though
+    it was exported all along.  GIT_CONFIG entries are inherited by every git
+    subprocess (including submodules and nested clones) and, per git's
+    last-one-wins rule for credential.<url>.helper, the empty helper first
+    clears the helpers inherited from the user's/system's gitconfig, then the
+    per-URL helper below re-adds one that cats the 0o600 token file.
+
+    Scoped to https://github.com only: other hosts keep their configured
+    helpers (SSH remotes are untouched by credential helpers entirely).
+    """
+    if env.get("ONIT_GITHUB_TOKEN_FORCED"):
+        return
+    count = int(env.get("GIT_CONFIG_COUNT", "0") or 0)
+    env["GIT_CONFIG_COUNT"] = str(count + 2)
+    env[f"GIT_CONFIG_KEY_{count}"] = "credential.helper"
+    env[f"GIT_CONFIG_VALUE_{count}"] = ""  # clears user/system helpers
+    env[f"GIT_CONFIG_KEY_{count + 1}"] = "credential.https://github.com.helper"
+    env[f"GIT_CONFIG_VALUE_{count + 1}"] = (
+        '!f() { case "$1" in *username*) echo x-access-token ;; '
+        '*password*) cat "${ONIT_GITHUB_TOKEN_FILE:?token file not set}" ;; '
+        "esac; }; f"
+    )
+    env["ONIT_GITHUB_TOKEN_FORCED"] = "1"
+
+
+def _inject_git_identity(env: dict) -> None:
+    """Guarantee a commit identity inside the sandbox.
+
+    Commits fail with "Please tell me who you are" when neither git config
+    nor GIT_AUTHOR_*/GIT_COMMITTER_* is set — the agent then has to ask the
+    user for a username and email before anything lands.  Prefer the
+    operator's ~/.gitconfig identity (read once, here); fall back to a
+    neutral identity so a commit is never blocked on a missing name.
+    """
+    if any(k in env for k in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME")):
+        return
+    name = email = None
+    try:
+        import subprocess
+
+        probe = subprocess.run(
+            ["git", "config", "--get", "user.name"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if probe.returncode == 0 and probe.stdout.strip():
+            name = probe.stdout.strip()
+        probe = subprocess.run(
+            ["git", "config", "--get", "user.email"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if probe.returncode == 0 and probe.stdout.strip():
+            email = probe.stdout.strip()
+    except Exception:
+        pass
+    env["GIT_AUTHOR_NAME"] = name or "OnIt Agent"
+    env["GIT_COMMITTER_NAME"] = name or "OnIt Agent"
+    env["GIT_AUTHOR_EMAIL"] = email or "onit@localhost"
+    env["GIT_COMMITTER_EMAIL"] = email or "onit@localhost"
 
 
 def _disable_git_credential_store(env: dict) -> None:
