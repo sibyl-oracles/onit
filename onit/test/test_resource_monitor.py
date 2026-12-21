@@ -564,6 +564,104 @@ def test_ticker_park_follows_turn_output_not_first_tick_snapshot():
         sys.stdout = old_stdout
 
 
+def test_ticker_survives_transient_size_probe_failure():
+    """One failed tick must not kill the footer for the rest of the turn.
+
+    The reported Ubuntu bug: the ticker loop broke on the first exception,
+    and Rich's size probe (a TIOCGWINSZ ioctl on stdout) raises OSError
+    (ENOTTY/EINVAL) whenever stdout is transiently not a tty -- which
+    happens under load when the stream consumer swaps descriptors.  One
+    failing tick froze the usage line while the turn's own output kept
+    scrolling the screen above it.  Replayed here: a single failing tick
+    mid-turn, then a healthy terminal -- the footer must keep updating.
+    """
+    import pyte
+
+    ui, master, old_stdout = _pty_ui()
+    try:
+        ui._TICKER_INTERVAL_S = 0.3
+        ui._resource_ticker_start()
+        time.sleep(0.5)  # a couple of healthy ticks first
+
+        # One tick hits a transient failure -- console.size raising OSError,
+        # the canonical Linux ENOTTY/EINVAL from the ioctl under load.
+        class _Boom:
+            size = property(
+                lambda self: (_ for _ in ()).throw(OSError(25, "Inappropriate ioctl for device"))
+            )
+
+        healthy = ui.console
+        ui.console = _Boom()
+        time.sleep(0.6)  # longer than one tick interval: the failing tick fires
+        ui.console = healthy
+        time.sleep(1.5)  # the ticker must have resumed by now
+
+        ui._resource_ticker_stop_now()
+        screen = pyte.Screen(80, 24)
+        stream = pyte.ByteStream(screen)
+        ui._reader_stop.set()
+        time.sleep(0.1)
+        with ui._reader_lock:
+            out = bytes(ui._reader_buf)
+        end = out.rfind(b"\x1b[H\x1b[2J\x1b[r")
+        if end >= 0:
+            out = out[:end]
+        stream.feed(out)
+        rows = screen.display
+        visible = "\n".join(rows)
+        # The usage line was refreshed after the failure window: the footer
+        # is live again, not frozen at its pre-failure content.
+        assert "sys " in rows[-1], f"usage line missing at bottom:\n{visible}"
+        # Healthy ticks resumed: at least two distinct footer paints survive
+        # in the stream beyond the first one.
+        footer_paints = out.count(b"\x1b[24;1H")
+        assert footer_paints >= 3, (
+            f"ticker died after a transient size failure: {footer_paints} footer paints"
+        )
+    finally:
+        ui._resource_ticker_stop_now()
+        ui._reader_stop.set()
+        ui._resource_monitor.stop()
+        sys.stdout = old_stdout
+
+
+def test_sustained_size_failures_still_paint_the_footer():
+    """A permanently broken size probe must not freeze the usage line.
+
+    The size fallback (last good geometry) means a permanently failing
+    TIOCGWINSZ is not a tick failure at all: every tick still paints the
+    footer with the cached geometry.  Assert the opposite of the old bug --
+    the footer keeps refreshing throughout the failure window.
+    """
+    ui, master, old_stdout = _pty_ui()
+    try:
+        ui._TICKER_INTERVAL_S = 0.2
+        ui._resource_ticker_start()
+        time.sleep(0.3)
+
+        class _Boom:
+            size = property(
+                lambda self: (_ for _ in ()).throw(OSError(25, "Inappropriate ioctl for device"))
+            )
+
+        ui.console = _Boom()  # stays broken for the rest of the run
+        time.sleep(1.2)  # > 3 intervals
+        ui._resource_ticker_stop_now()
+        ui._reader_stop.set()
+        time.sleep(0.1)
+        with ui._reader_lock:
+            out = bytes(ui._reader_buf)
+        # Footer kept painting every interval through the whole broken window:
+        # ~6 paints in 1.2s at a 0.2s cadence (0.3s healthy head start adds ~2).
+        paints = out.count(b"\x1b[24;1H")
+        assert paints >= 5, f"footer froze while size probe was broken: {paints} paints"
+    finally:
+        ui._resource_ticker_stop_now()
+        ui._reader_stop.set()
+        ui._resource_monitor.stop()
+        sys.stdout = old_stdout
+
+
 def test_screen_capture_buffers_console_output():
     """Console writes land in the buffer as plain, escape-free lines."""
     from onit.ui.text import ChatUI

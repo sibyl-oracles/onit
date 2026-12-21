@@ -1011,13 +1011,22 @@ class ChatUI:
 
     def _resource_ticker_loop(self) -> None:
         stop = self._resource_ticker_stop
+        consecutive_failures = 0
         while stop and not stop.wait(self._TICKER_INTERVAL_S):
             try:
                 self._resource_ticker_tick()
+                consecutive_failures = 0
             except Exception:
-                # Any terminal hiccup ends the ticker for this turn; the
-                # footer still updates per response as the fallback.
-                break
+                # A single tick may fail on a transient terminal hiccup --
+                # Rich's size probe raises OSError (ENOTTY/EINVAL) whenever
+                # stdout is momentarily not a tty, which happens on Linux
+                # when the stream consumer swaps file descriptors under
+                # load.  One failure must not kill the footer for the rest
+                # of the turn; only a sustained failure does.  The
+                # per-response footer fallback still applies if we give up.
+                consecutive_failures += 1
+                if consecutive_failures >= 3:
+                    break
 
     def _resource_ticker_tick(self) -> None:
         """Footer-only refresh: usage line on the bottom row, transcript untouched.
@@ -1035,7 +1044,16 @@ class ChatUI:
         just once per turn (the first tick, which clears any stray prompt
         output and pins the footer) or after a terminal resize.
         """
-        term_w, term_h = self.console.size
+        # The size probe (Rich's TIOCGWINSZ ioctl on stdout) is the tick's
+        # most likely raiser -- transient ENOTTY on Linux when stdout is
+        # briefly not a tty.  Fall back to the last good geometry rather
+        # than skipping the footer update entirely; a stale width is far
+        # less noticeable than a frozen usage line.
+        try:
+            term_w, term_h = self.console.size
+            self._last_good_size = (term_w, term_h)
+        except Exception:
+            term_w, term_h = getattr(self, "_last_good_size", None) or (80, 24)
         line = self._resource_line(max_width=term_w)
         if not line:
             return
