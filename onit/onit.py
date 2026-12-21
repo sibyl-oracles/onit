@@ -2650,7 +2650,12 @@ class OnIt(BaseModel):
         """Get user input from the appropriate UI (web or text)."""
         if self.web:
             return await self.chat_ui.get_user_input_async()
-        return await loop.run_in_executor(None, self.chat_ui.get_user_input)
+        try:
+            return await loop.run_in_executor(None, self.chat_ui.get_user_input)
+        except KeyboardInterrupt:
+            # Ctrl+C at the prompt: exit the session cleanly rather than
+            # unwinding with a traceback.
+            raise EOFError from None
 
     async def _assistant_instruction(
         self, task: str, data_path: str | None = None, session_path: str | None = None
@@ -2852,7 +2857,20 @@ class OnIt(BaseModel):
         watcher = _EnterWatcher()
 
         while True:
-            task = await self._get_user_task(loop)
+            try:
+                task = await self._get_user_task(loop)
+            except EOFError:
+                # EOF or Ctrl+C at the prompt: leave the session cleanly.
+                if not self.web:
+                    self.chat_ui.console.print("Exiting chat session...", style="warning")
+                if agent_task and not agent_task.done():
+                    agent_task.cancel()
+                self.cancel_background_checks()
+                try:
+                    watcher.stop()
+                except Exception:
+                    pass
+                return
 
             if task.lower().strip() in self.stop_commands:
                 if not self.web:
@@ -2911,7 +2929,15 @@ class OnIt(BaseModel):
                     await self.input_queue.put(instruction)
 
                     final_answer_task = asyncio.create_task(self.output_queue.get())
-                    await self._wait_turn(final_answer_task, interrupt_event, agent_task)
+                    try:
+                        await self._wait_turn(final_answer_task, interrupt_event, agent_task)
+                    except KeyboardInterrupt:
+                        # Ctrl+C mid-turn behaves like the bare-Enter
+                        # interrupt: cancel the run, hand the prompt back,
+                        # keep the session alive.  Without this the
+                        # exception unwinds the whole client_to_agent task
+                        # and asyncio.run re-raises it as a raw traceback.
+                        interrupt_event.set()
                     if interrupt_event.is_set():
                         # Bare Enter mid-turn: cancel the run and tell the
                         # model's turn to stop.  The reply path below is
@@ -2950,7 +2976,10 @@ class OnIt(BaseModel):
                         await self.input_queue.put(instruction)
 
                         final_answer_task = asyncio.create_task(self.output_queue.get())
-                        await self._wait_turn(final_answer_task, interrupt_event, agent_task)
+                        try:
+                            await self._wait_turn(final_answer_task, interrupt_event, agent_task)
+                        except KeyboardInterrupt:
+                            interrupt_event.set()
                         if interrupt_event.is_set():
                             agent_task.cancel()
                             self.chat_ui.add_message("system", "Interrupted.")

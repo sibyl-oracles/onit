@@ -2367,7 +2367,12 @@ def _setup_servers(config_data: dict) -> None:
 def _dispatch_mode(config_data: dict) -> None:
     """Instantiate OnIt and launch the appropriate run mode."""
     onit = _agent_class()(config=config_data)
-    asyncio.run(onit.run())
+    try:
+        asyncio.run(onit.run())
+    except KeyboardInterrupt:
+        # Ctrl+C that escaped the session loop (e.g. pressed twice, or
+        # during startup/shutdown): exit with a message, not a traceback.
+        print("\nInterrupted.", file=sys.stderr)
 
 
 _ENDPOINT_PROBE_TIMEOUT = 20
