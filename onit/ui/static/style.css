@@ -416,6 +416,32 @@ textarea { font-family: var(--font); }
   white-space: nowrap;
 }
 
+/* One completed phase of work, folded from its streamed narration — the web
+   equivalent of the terminal's "· [time] summary" step marker.  Appended once
+   per phase and never rewritten, so a multi-subagent turn reads as a tidy
+   column of steps above the answer instead of prose being wiped and rebuilt. */
+.msg-step {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 6px 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.msg-step-dot {
+  flex: none;
+  width: 5px; height: 5px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  vertical-align: middle;
+}
+.msg-step-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 640px;
+}
+
 /* streaming cursor */
 .stream-cursor {
   display: inline-block;

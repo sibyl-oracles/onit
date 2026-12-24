@@ -470,7 +470,7 @@ def friendly_tool_status(name: str, data) -> str:
 # Arguments worth naming in a status line, in the order they are looked for.
 # "Reading scholarship-policy.pdf" is a different wait from "Running
 # read_file…": one reads as progress, the other as a stall.
-_STATUS_ARG_KEYS = ("query", "path", "file", "file_path", "url", "command")
+_STATUS_ARG_KEYS = ("query", "path", "file", "file_path", "url", "command", "prompt")
 
 _TOOL_VERBS = {
     "read_file": "Reading",
@@ -484,6 +484,7 @@ _TOOL_VERBS = {
     "search_directory": "Looking for",
     "write_file": "Writing",
     "edit_file": "Editing",
+    "spawn_subagent": "Running a subagent on",
 }
 
 # What a tool is doing, said without its arguments.  Used when several tools
@@ -502,6 +503,7 @@ _TOOL_ACTIVITIES = {
     "find_files": "looking through files",
     "search_directory": "looking through files",
     "bash": "working",
+    "spawn_subagent": "running subagents",
 }
 
 # Said while the model is generating rather than calling tools.  "Thinking" is
@@ -523,6 +525,11 @@ def _short_subject(key: str, value: str) -> str:
         host = urlparse(subject).netloc
         if host:
             return host[4:] if host.startswith("www.") else host
+    if key == "prompt":
+        # A subagent's task is a paragraph; its first sentence is the part
+        # that says what is being delegated.
+        m = re.match(r"(.+?[.!?])(\s|$)", re.sub(r"\s+", " ", subject))
+        subject = m.group(1) if m else subject
     return subject
 
 

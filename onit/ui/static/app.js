@@ -1148,6 +1148,37 @@
   // still reads as a hang unless something visibly moves.
   const STATUS_TIMER_AFTER = 3;
 
+  // A completed phase of work, rendered as one dim line the turn keeps.
+  // The terminal folds intermediate narration into "· [time] summary" step
+  // markers (onit/ui/text.py stream_fold); this is the web equivalent.  The
+  // marker is appended once and never rewritten, so a multi-phase run — three
+  // subagents, then a merge — reads as a tidy column of steps followed by the
+  // answer, instead of prose that appears, is wiped, and reappears.
+  function addStepMarker(parent, text) {
+    const step = document.createElement("div");
+    step.className = "msg-step";
+    const dot = document.createElement("span");
+    dot.className = "msg-step-dot";
+    const label = document.createElement("span");
+    label.className = "msg-step-label";
+    label.textContent = text;
+    step.append(dot, label);
+    parent.appendChild(step);
+    return step;
+  }
+
+  // First sentence of a streamed phase, for its step marker.  Mirrors the
+  // terminal's _step_summary (tools_exec.py): whitespace collapsed, then the
+  // first sentence — or the whole text when it is already short.
+  function firstSentence(text) {
+    const t = (text || "").replace(/\s+/g, " ").trim();
+    if (!t) return "";
+    const m = t.match(/(.+?[.!?])(\s|$)/);
+    let s = m ? m.group(1) : t;
+    if (s.length > 120) s = s.slice(0, 119).replace(/\s+$/, "") + "…";
+    return s;
+  }
+
   function statusChip(parent, text) {
     const chip = document.createElement("div");
     chip.className = "status-chip";
@@ -1262,9 +1293,17 @@
         // Tools ran since the last render, so the session may have picked up
         // sources that ground an address previously judged ungrounded.
         forgetEmailVerdicts();
-        // Commit the streamed phase and prepare for the next one
+        // A phase that ends was the model working, not answering — tools ran
+        // or are about to.  Committing its narration as prose is what made a
+        // subagent run read as scattered lines: a paragraph would appear,
+        // then be wiped and rebuilt underneath the user when the answer or
+        // the next phase arrived.  Instead the narration collapses to a dim
+        // one-line step — the same fold the terminal does — and the turn
+        // grows downward as steps, never rewritten.
         if (streamBlock) {
-          renderMarkdown(streamBlock, d.content || streamText);
+          const summary = firstSentence(d.content || streamText);
+          if (summary) addStepMarker(turn.root, summary);
+          streamBlock.remove();
           streamBlock = null;
           streamText = "";
         }
@@ -1282,10 +1321,9 @@
         chip.set(d.text || (answerStarted || !state.processing ? "" : "Thinking…"));
       },
       answer_start() {
-        // Everything committed so far was the model working, not answering.
-        // Clear it so the answer starts on a clean turn: `done` would replace
-        // it anyway, and until then the preamble reads as if it were the reply.
-        turn.content.innerHTML = "";
+        // The answer starts on the clean turn the step markers left: nothing
+        // is wiped here any more, because narration no longer sits in the
+        // turn as prose — it already collapsed to steps at phase_end.
         streamBlock = null;
         streamText = "";
         answerStarted = true;
@@ -1300,7 +1338,16 @@
         // which case wiping would leave the turn blank. Keep what streamed.
         let answer = streamText;
         if ((d.content || "").trim()) {
-          turn.content.innerHTML = "";
+          // A new block, not a rebuild of the turn: the step markers above
+          // already record the work, and the streamed block below either
+          // holds the answer as it arrived (kept) or is replaced by the
+          // server's final text (a swap of one node, never a wipe of the
+          // whole turn — a rebuild was what reordered/erased lines the user
+          // was reading).
+          if (streamBlock) {
+            streamBlock.remove();
+            streamBlock = null;
+          }
           const final = document.createElement("div");
           turn.content.appendChild(final);
           renderMarkdown(final, d.content);

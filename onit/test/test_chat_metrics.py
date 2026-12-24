@@ -1413,6 +1413,60 @@ class TestMixedBatchPartition:
         # Both writes ran, in the order the model asked for them.
         assert order == ["/r", "/w1", "/w2"]
 
+    @pytest.mark.asyncio
+    async def test_spawn_subagent_batch_runs_concurrently(self):
+        """Three spawn_subagent calls in one turn run at the same time, not
+        back to back: the harness's own semaphore bounds the fan-out, so the
+        batch partition must not re-serialize what the model asked to run in
+        parallel.  spawn_subagent is deliberately NOT in _READ_ONLY_TOOLS —
+        the verifier imports that set as the post-answer checker's allowlist,
+        and delegation is not a checker tool — so _BATCH_OK_TOOLS carries it
+        here instead."""
+        import asyncio as _aio
+
+        running = 0
+        peak = 0
+
+        def _handler_for(name):
+            async def _handler(log_handler=None, **kwargs):
+                nonlocal running, peak
+                running += 1
+                peak = max(peak, running)
+                await _aio.sleep(0.05)
+                running -= 1
+                return f"report of {name}"
+
+            return _handler
+
+        registry = MagicMock()
+        registry.tools = {"spawn_subagent"}
+        registry.tool_accepts_param.return_value = False
+        registry.__getitem__ = lambda _self, key: _handler_for(key)
+
+        calls = [
+            _mock_tool_call("spawn_subagent", '{"prompt": "task a"}', "c1"),
+            _mock_tool_call("spawn_subagent", '{"prompt": "task b"}', "c2"),
+            _mock_tool_call("spawn_subagent", '{"prompt": "task c"}', "c3"),
+        ]
+        messages: list = []
+        bail = await _handle_structured_tool_calls(
+            calls,
+            {"role": "assistant"},
+            registry,
+            None,
+            "",
+            None,
+            False,
+            messages,
+            [],
+            30,
+            session_id="s",
+        )
+        assert bail is None
+        assert peak == 3  # all three were in flight at once
+        tool_msgs = [m for m in messages if m.get("role") == "tool"]
+        assert [m["tool_call_id"] for m in tool_msgs] == ["c1", "c2", "c3"]
+
 
 # ── per-run token stats line ─────────────────────────────────────────────
 

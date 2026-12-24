@@ -1151,8 +1151,22 @@ _READ_ONLY_TOOLS = frozenset(
         "note_read",
         "result_read",
         "result_grep",
+        # NOT spawn_subagent: the verifier imports this set to gate what the
+        # post-answer fact-check may call, and a checker able to delegate work
+        # would be a second agent acting after the user was told the task was
+        # done.  Concurrent spawning is granted by the batch partition below,
+        # not by membership here.
     }
 )
+
+# Tools that may join a concurrent batch even though they are not read-only.
+# spawn_subagent runs concurrently by design (docs/SUBAGENTS.md): the harness's
+# own semaphore bounds the fan-out, so the partition must not re-serialize what
+# the model asked to run in parallel — three spawns in one turn otherwise pay
+# three full child runs back to back, and the status line shows them one at a
+# time.  Kept out of _READ_ONLY_TOOLS on purpose: that set is also the
+# fact-checker's allowlist, and delegation is not a checker tool.
+_BATCH_OK_TOOLS = frozenset({"spawn_subagent"})
 
 
 def _repair_json_quotes(text: str) -> str:
@@ -1345,15 +1359,20 @@ async def _handle_structured_tool_calls(
         (tool.function.name, _parse_tool_arguments(tool, verbose), tool.id) for tool in tool_calls
     ]
 
-    if len(calls) > 1 and any(name in _READ_ONLY_TOOLS for name, _, _ in calls):
-        # Partition a mixed batch: the read-only subset runs concurrently,
+    if len(calls) > 1 and any(
+        name in _READ_ONLY_TOOLS or name in _BATCH_OK_TOOLS for name, _, _ in calls
+    ):
+        # Partition a mixed batch: the read-only subset (plus anything that is
+        # explicitly batch-safe, e.g. spawn_subagent) runs concurrently,
         # then the rest run sequentially in the order the model asked for
         # them.  Requiring *every* call to be read-only serialized a
         # search+write_file turn behind the write; now only the write pays
         # the serial cost.  Read-only calls run first so the turn's I/O
         # overlaps while the side-effecting calls queue behind them.
-        readonly = [c for c in calls if c[0] in _READ_ONLY_TOOLS]
-        sequential = [c for c in calls if c[0] not in _READ_ONLY_TOOLS]
+        readonly = [c for c in calls if c[0] in _READ_ONLY_TOOLS or c[0] in _BATCH_OK_TOOLS]
+        sequential = [
+            c for c in calls if c[0] not in _READ_ONLY_TOOLS and c[0] not in _BATCH_OK_TOOLS
+        ]
         bail = await _execute_tools_in_parallel(
             readonly,
             tool_registry,
