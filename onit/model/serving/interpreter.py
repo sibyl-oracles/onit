@@ -81,7 +81,7 @@ DEFAULT_TOOL_TIMEOUT = 120.0
 # run as a failure.  Ten minutes covers a child that thinks, searches and reads
 # a few documents; the parent's own turn still bounds the whole thing, and a
 # child that genuinely wedges is still cut off rather than left to run forever.
-DEFAULT_SUBAGENT_TIMEOUT = 600.0
+DEFAULT_SUBAGENT_TIMEOUT = 1800.0
 
 # Printed output is capped in the child, before it is ever sent up the pipe: a
 # runaway ``while True: print(x)`` should cost a bounded amount of memory in a

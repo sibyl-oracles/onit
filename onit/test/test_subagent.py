@@ -101,7 +101,7 @@ class TestSchema:
         params = _spawn_spec["function"]["parameters"]
         assert params["required"] == ["prompt"]
         assert params["additionalProperties"] is False
-        assert set(params["properties"]) == {"prompt", "model", "max_turns"}
+        assert set(params["properties"]) == {"prompt", "model", "max_turns", "timeout"}
 
     def test_in_the_spec_index(self):
         import onit.model.serving.harness as h

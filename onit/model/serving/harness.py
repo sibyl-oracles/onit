@@ -172,6 +172,14 @@ HARNESS_TOOL_ITEMS: list[dict] = [
                         "type": "integer",
                         "description": "Optional cap on the subagent's tool-loop iterations.",
                     },
+                    "timeout": {
+                        "type": "integer",
+                        "description": (
+                            "Optional wall-clock budget for this subagent in "
+                            "seconds (default 1800). Raise it for heavy "
+                            "research tasks, lower it for quick lookups."
+                        ),
+                    },
                 },
                 "required": ["prompt"],
                 "additionalProperties": False,
@@ -864,7 +872,8 @@ class HarnessTools:
             return _error(
                 f"the subagent timed out after {self.subagent_timeout:.0f}s. "
                 "Its partial work is lost — split the task and delegate "
-                "smaller pieces, or do it here."
+                "smaller pieces, or do it here. For heavy research tasks, "
+                "pass a larger timeout argument."
             )
         except asyncio.CancelledError:
             raise  # the parent's turn is ending; unwind with it
@@ -896,8 +905,16 @@ class HarnessTools:
             kwargs["model"] = arguments["model"]
         if arguments.get("max_turns"):
             kwargs["max_turns"] = int(arguments["max_turns"])
+        timeout = self.subagent_timeout
+        if arguments.get("timeout"):
+            # The model's explicit per-call budget.  Bounded below by a token
+            # run (no 1s children) and above by the harness default x4, so a
+            # model cannot park a runaway child for an hour unbounded.
+            timeout = min(
+                max(float(arguments["timeout"]), 30.0), self.subagent_timeout * 4
+            )
         result = await asyncio.wait_for(
-            self.subagent_runner(prompt, kwargs), timeout=self.subagent_timeout
+            self.subagent_runner(prompt, kwargs), timeout=timeout
         )
         if not isinstance(result, str) or not result.strip():
             return _error(
