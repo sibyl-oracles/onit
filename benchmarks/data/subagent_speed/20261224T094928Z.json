@@ -1,0 +1,34 @@
+{
+  "stamp": "20261224T094928Z",
+  "host": "https://ollama.com",
+  "model": "glm-5.3-flash:cloud",
+  "think": false,
+  "subtasks": [
+    "Summarize how HTTPS certificate revocation works: CRLs, OCSP, and OCSP stapling. Say in one sentence which is fastest and why. Keep the answer under 200 words.",
+    "Explain the difference between optimistic and pessimistic concurrency control in databases, with one real-world example of each. Keep the answer under 200 words.",
+    "Explain what a bloom filter is, what it is used for, and its one trade-off, in under 200 words."
+  ],
+  "runs": [
+    {
+      "run": 1,
+      "solo_seconds": 3.63,
+      "subagent_seconds": 2.02,
+      "speedup": 1.8,
+      "solo_answered": 3,
+      "subagent_answered": 3,
+      "subtasks_total": 3
+    },
+    {
+      "run": 2,
+      "solo_seconds": 3.99,
+      "subagent_seconds": 2.65,
+      "speedup": 1.51,
+      "solo_answered": 3,
+      "subagent_answered": 3,
+      "subtasks_total": 3
+    }
+  ],
+  "auto": null,
+  "median_speedup": 1.655,
+  "verdict": "subagents win: median 1.66x faster on 3 independent subtasks"
+}

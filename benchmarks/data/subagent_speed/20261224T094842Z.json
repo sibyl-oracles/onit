@@ -1,0 +1,24 @@
+{
+  "stamp": "20261224T094842Z",
+  "host": "https://ollama.com",
+  "model": "glm-5.3-flash:cloud",
+  "think": false,
+  "subtasks": [
+    "Summarize how HTTPS certificate revocation works: CRLs, OCSP, and OCSP stapling. Say in one sentence which is fastest and why. Keep the answer under 200 words.",
+    "Explain the difference between optimistic and pessimistic concurrency control in databases, with one real-world example of each. Keep the answer under 200 words."
+  ],
+  "runs": [
+    {
+      "run": 1,
+      "solo_seconds": 3.35,
+      "subagent_seconds": 3.01,
+      "speedup": 1.11,
+      "solo_answered": 1,
+      "subagent_answered": 2,
+      "subtasks_total": 2
+    }
+  ],
+  "auto": null,
+  "median_speedup": 1.11,
+  "verdict": "no meaningful difference (median 1.11x)"
+}

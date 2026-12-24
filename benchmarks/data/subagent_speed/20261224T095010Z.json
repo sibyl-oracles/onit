@@ -1,0 +1,32 @@
+{
+  "stamp": "20261224T095010Z",
+  "host": "https://ollama.com",
+  "model": "glm-5.3-flash:cloud",
+  "think": false,
+  "subtasks": [
+    "Summarize how HTTPS certificate revocation works: CRLs, OCSP, and OCSP stapling. Say in one sentence which is fastest and why. Keep the answer under 200 words.",
+    "Explain the difference between optimistic and pessimistic concurrency control in databases, with one real-world example of each. Keep the answer under 200 words.",
+    "Explain what a bloom filter is, what it is used for, and its one trade-off, in under 200 words."
+  ],
+  "runs": [
+    {
+      "run": 1,
+      "solo_seconds": 4.5,
+      "subagent_seconds": 2.36,
+      "speedup": 1.91,
+      "solo_answered": 3,
+      "subagent_answered": 3,
+      "subtasks_total": 3
+    }
+  ],
+  "auto": {
+    "label": "auto",
+    "seconds": 4.29,
+    "chars": 3143,
+    "answer_text": "# 1. HTTPS Certificate Revocation\n\n**CRLs** (Certificate Revocation Lists) are signed lists of revoked certificate serial numbers published periodically by Certificate Authorities. Browsers must download the entire (potentially large) list to check one certificate, so most browsers skip or soft-fail these checks.\n\n**OCSP** (Online Certificate Status Protocol) lets a client query a CA's responder in real time for a single certificate's status. It's more targeted than CRLs, but adds latency (an extra round trip to a third party) and creates privacy concerns, since the CA sees who's visiting which sites.\n\n**OCSP stapling** moves the OCSP lookup to the web server, which periodically fetches a signed, timestamped OCSP response and \"staples\" it to the TLS handshake. Clients verify the staple without contacting the CA themselves\u2014eliminating extra latency and privacy leakage.\n\n**Fastest:** OCSP stapling, because the revocation proof arrives with the TLS handshake itself, requiring no additional network round trips by the client to a CRL distribution point or OCSP responder.\n\n# 2. Optimistic vs. Pessimistic Concurrency Control\n\n**Pessimistic** locking assumes conflicts are likely, so it locks data *before* accessing it, blocking other transactions until the lock is released. This guarantees no conflicts but can cause deadlocks and reduced throughput.\n\n**Optimistic** control assumes conflicts are rare: transactions proceed without locks, then verify at commit time (e.g., by checking a version number) whether anything changed. If a conflict is detected, the transaction retries.\n\n**Pessimistic example:** A bank transfer locking an account row with `SELECT ... FOR UPDATE` while debiting and crediting\u2014conflicts on popular accounts are common, so locking prevents lost updates.\n\n**Optimistic example:** A CMS where two editors rarely edit the same article. Each edit carries a version number; saving checks the version and rejects if another editor committed first (\"Edit conflict\u2014please merge\").\n\nRule of thumb: pessimistic for high-contention write workloads, optimistic for mostly-read, low-conflict ones.\n\n# 3. Bloom Filters\n\nA **Bloom filter** is a space-efficient probabilistic data structure that answers set-membership questions: \"Is X possibly in the set?\" or \"Is X definitely not in the set?\"\n\nIt's a bit array with several hash functions. To add an element, hash it and set the corresponding bits. To query, hash it and check those bits: if any is 0, the element is *definitely absent*; if all are 1, it's *possibly present*.\n\n**Uses:** Avoiding unnecessary disk lookups (databases like Cassandra and HBase use them to skip SSTables that can't contain a key), web caches (avoiding caching URLs never requested), malicious URL checking, and spell checkers.\n\n**The one trade-off:** False positives. The filter may claim an element exists when it doesn't (bits set by other elements), so systems must verify against the real store. False negatives never occur\u2014absence answers are always trustworthy. Filters can't remove elements, and size must be tuned to expected item count to keep the false-positive rate acceptable.",
+    "ok": true,
+    "error": null
+  },
+  "median_speedup": 1.91,
+  "verdict": "subagents win: median 1.91x faster on 3 independent subtasks"
+}
