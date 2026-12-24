@@ -262,6 +262,26 @@ Design and measurement history: [docs/MEMORY_PLAN.md](docs/MEMORY_PLAN.md).
 | `TAVILY_API_KEY` | Web search — optional first tier, tried before Ollama | Optional — free 1,000 credits/mo |
 | `OPENROUTER_API_KEY` | OpenRouter models | Core (alternative to Ollama) |
 | `OPENWEATHER_API_KEY` | Weather tool | Optional — free anyway |
+| `HF_TOKEN` | HuggingFace-hosted endpoints; downloading gated models/datasets during training | Needed for HF endpoints |
+
+HuggingFace: create a token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)
+(read scope is enough for gated downloads; inference needs the appropriate
+fine-grained permission), then set it one of three ways — OnIt resolves it
+through `get_secret("huggingface_token")`, which checks in this order:
+
+1. **Environment variable** (checked first):
+   ```bash
+   export HF_TOKEN="hf_..."   # add to ~/.zshrc to make it stick
+   ```
+2. **OS keychain** via `onit setup` → *HuggingFace token* (no env var needed
+   on future launches).
+3. **Plaintext fallback**, headless machines only: put the token in
+   `~/.onit/secrets.yaml` and launch with `ONIT_ALLOW_FILE_SECRETS=1`
+   (off by default; stores the token unencrypted).
+
+It is only required when your serving endpoint is `huggingface.co` /
+`router.huggingface.co`, or when a training job needs to download gated
+models or datasets — local serving (e.g. Ollama) does not use it.
 
 GitHub: create a token at [github.com/settings/tokens](https://github.com/settings/tokens)
 (repo scope), then `onit setup` → *GitHub access token* (stored in the OS keychain).
