@@ -588,9 +588,25 @@ class ChatUI:
         # Live fan-out, when the run has work delegated right now: the same
         # footer that says how fast the run is going says what it is waiting
         # on.  Gone the moment the last subagent returns.
-        if getattr(self, "_subagent_running", 0) > 0:
-            stats = f"{stats} · 1 agent, {self._subagent_running} subagent(s) running, {self._subagent_completed} done"
+        if tail := self._subagent_tail():
+            stats = f"{stats} · {tail}"
         return [Align.left(Text(stats, style="dim"))]
+
+    def _subagent_tail(self) -> str:
+        """The live fan-out fragment, '' when nothing is delegated right now.
+
+        One helper for both footers that show it — the end-of-run stats line
+        and the resource ticker's bottom row — so they can never disagree.
+        """
+        running = getattr(self, "_subagent_running", 0)
+        if running <= 0:
+            return ""
+        completed = getattr(self, "_subagent_completed", 0)
+        plural = "" if running == 1 else "s"
+        tail = f"1 agent, {running} subagent{plural} running"
+        if completed:
+            tail += f", {completed} done"
+        return tail
 
     def _resource_line(self, max_width: "int | None" = None) -> str:
         """Latest CPU/GPU usage as a footer segment, '' when nothing to show.
@@ -1059,7 +1075,12 @@ class ChatUI:
             self._last_good_size = (term_w, term_h)
         except Exception:
             term_w, term_h = getattr(self, "_last_good_size", None) or (80, 24)
+        # The bottom row carries the live fan-out alongside the usage line,
+        # so the user watches subagents start and finish without any other
+        # output moving.
         line = self._resource_line(max_width=term_w)
+        if tail := self._subagent_tail():
+            line = f"{line} · {tail}" if line else tail
         if not line:
             return
         # Snapshot the transcript *outside* the lock: _screen_lines only

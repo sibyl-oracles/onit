@@ -124,6 +124,42 @@ def test_ui_renders_resource_line_in_stats_group():
         ui._resource_monitor.stop()
 
 
+def test_subagent_tail_shows_live_counts():
+    """The fan-out fragment: running count, completed, gone at zero."""
+    from onit.ui.text import ChatUI
+
+    ui = ChatUI()
+    assert ui._subagent_tail() == ""
+    ui.set_subagent_counts(3, 0)
+    assert ui._subagent_tail() == "1 agent, 3 subagents running"
+    ui.set_subagent_counts(1, 2)
+    assert ui._subagent_tail() == "1 agent, 1 subagent running, 2 done"
+    ui.set_subagent_counts(0, 3)
+    assert ui._subagent_tail() == ""
+    # The stats footer carries the same tail.
+    ui.set_subagent_counts(2, 1)
+    ui.model_name = "test-model"
+    stats = "".join(str(seg) for seg in ui._stats_group())
+    assert "1 agent, 2 subagents running, 1 done" in stats
+
+
+def test_ticker_bottom_row_carries_subagent_tail():
+    """The live bottom row shows the fan-out next to the usage line."""
+    from onit.ui.text import ChatUI
+
+    ui = ChatUI()
+    try:
+        ui._resource_monitor = ResourceMonitor(interval=0.2).start()
+        ui.set_subagent_counts(3, 0)
+        # A ticker-style tick: compose the row exactly as the loop does.
+        line = ui._resource_line(max_width=100)
+        tail = ui._subagent_tail()
+        row = f"{line} · {tail}" if line else tail
+        assert "3 subagents running" in row
+    finally:
+        ui._resource_monitor.stop()
+
+
 def test_ticker_paints_bottom_row_while_turn_runs():
     """The ticker repaints the usage line on a pinned bottom row, turn-long.
 
