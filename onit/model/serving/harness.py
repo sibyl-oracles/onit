@@ -148,7 +148,9 @@ HARNESS_TOOL_ITEMS: list[dict] = [
                 "report. Use it for parallelizable subtasks, or a deep dive whose "
                 "intermediate steps would fill this conversation. The subagent sees "
                 "only the prompt you give it: include everything it needs. It cannot "
-                "spawn subagents of its own."
+                "spawn subagents of its own. When you have several subtasks and no "
+                "data dependency between them, emit all the spawn_subagent calls in "
+                "the same assistant turn — they run concurrently."
             ),
             "parameters": {
                 "type": "object",

@@ -645,6 +645,14 @@ class _ModelCaller:
                 if not is_ollama:
                     if tools:  # and not images_bytes:  # vLLM doesn't support tools + images in the same message, so only include tools if no images are present
                         completion_kwargs["tools"] = tools
+                        # Say parallel calls are allowed.  Omitting it let some
+                        # servers (vLLM's OpenAI-compat layer among them) fall
+                        # back to their default of False and force the model
+                        # to emit one tool call per turn — serializing a batch
+                        # of spawn_subagent calls the model did ask to run
+                        # together (chat.py's _BATCH_OK_TOOLS partition then
+                        # had nothing to run concurrently).
+                        completion_kwargs["parallel_tool_calls"] = True
                         # vLLM rejects tool_choice when tools is unset, so
                         # only send it alongside tools.
                         completion_kwargs["tool_choice"] = (

@@ -736,6 +736,14 @@ async def chat(
     MAX_CHAT_ITERATIONS = _as_positive_or_disabled(
         kwargs.get("max_chat_iterations", -1), default=-1
     )
+    # A subagent run inherits this run's turn ceiling unless the spawn asked
+    # for its own (the max_turns argument).  A child without one runs to the
+    # same unbounded loop the parent does — bounded by the repeat guards, not
+    # by a count — so a deep task delegated to a child cannot die earlier than
+    # the same task run inline would.
+    _inherited_max_turns = kwargs.get("max_turns", None)
+    if _inherited_max_turns is not None and MAX_CHAT_ITERATIONS < 0:
+        MAX_CHAT_ITERATIONS = int(_inherited_max_turns)
     MAX_REPEATED_TOOL_CALLS = kwargs.get("max_repeated_tool_calls", 30)
     MAX_API_RETRIES = kwargs.get("max_api_retries", 3)
     MAX_PLANNING_CONTINUATIONS = kwargs.get("max_planning_continuations", 2)
