@@ -71,9 +71,19 @@ run concurrently, bounded by a semaphore (`MAX_CONCURRENT_SUBAGENTS`, default
 
 - **Depth guard**: the tool appears in the payload only at depth 0 (and 1);
   `chat()` passes `agent_depth` down, and the harness consults it.
-- **Timeout**: the child is wrapped in `asyncio.wait_for` with the run's tool
-  timeout; on expiry the coroutine is cancelled and the parent sees
-  `Error: subagent timed out after Ns`.
+- **Timeout**: the child is wrapped in `asyncio.wait_for` with the subagent
+  budget — `DEFAULT_SUBAGENT_TIMEOUT` (600s), overridable per deployment with
+  `serving.subagent_timeout`. It is deliberately **not** the tool timeout: a
+  tool call is one round trip, a subagent is a whole nested run, and holding
+  children to the 120s tool figure cut healthy runs off mid-flight (a
+  three-way fan-out came back "one returned, two timed out", and the parent
+  spent its next turn re-delegating). On expiry the coroutine is cancelled
+  and the parent sees `Error: subagent timed out after Ns`.
+- **Model inheritance**: a child runs on the model id the parent's own
+  request used (`subagent_model` overrides it). Passing `None` sent every
+  child through model auto-detection, which on a cloud host can answer with a
+  different, slower model than the parent is running — a slow child is a
+  child that reaches its timeout while the parent's turns never did.
 - **No session-log writes**: the child runs with `session_path=None`, so it
   never appends to the parent's turn log, never calls
   `sessions.update_session()`, and never records a trajectory. The subagent

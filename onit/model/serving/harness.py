@@ -47,6 +47,7 @@ from pathlib import Path
 from .results import DEFAULT_READ_CHARS, MAX_READ_CHARS, ResultStore
 from .interpreter import (
     DEFAULT_CODE_TIMEOUT,
+    DEFAULT_SUBAGENT_TIMEOUT,
     DEFAULT_TOOL_TIMEOUT,
     INJECTED_PARAMS,
     evict_stale,
@@ -366,6 +367,7 @@ class HarnessTools:
         tool_registry=None,
         tool_timeout: float = DEFAULT_TOOL_TIMEOUT,
         code_timeout: float = DEFAULT_CODE_TIMEOUT,
+        subagent_timeout: float | None = None,
         approval_resolver=None,
         config_data: dict | None = None,
         subagent_runner=None,
@@ -390,6 +392,15 @@ class HarnessTools:
         self.approval_resolver = approval_resolver
         self.tool_timeout = float(tool_timeout)
         self.code_timeout = float(code_timeout)
+        # A subagent is a whole nested run, not one tool call, so it gets its
+        # own budget.  ``None`` means "use DEFAULT_SUBAGENT_TIMEOUT"; a value
+        # is a caller's explicit choice (chat() passes one only when the config
+        # names it).  Never inherited from tool_timeout: that is the mistake
+        # this field exists to end -- a 120s tool budget silently applied to a
+        # multi-minute child run.
+        self.subagent_timeout = (
+            DEFAULT_SUBAGENT_TIMEOUT if subagent_timeout is None else float(subagent_timeout)
+        )
         # Large tool results, kept on disk and reached by handle (results.py).
         # Owned here rather than beside here so the loop threads one object:
         # ``_execute_tool`` already receives this one, and it is the function
@@ -851,7 +862,7 @@ class HarnessTools:
             return await self._run_subagent_call(arguments, prompt)
         except asyncio.TimeoutError:
             return _error(
-                f"the subagent timed out after {self.tool_timeout:.0f}s. "
+                f"the subagent timed out after {self.subagent_timeout:.0f}s. "
                 "Its partial work is lost — split the task and delegate "
                 "smaller pieces, or do it here."
             )
@@ -886,7 +897,7 @@ class HarnessTools:
         if arguments.get("max_turns"):
             kwargs["max_turns"] = int(arguments["max_turns"])
         result = await asyncio.wait_for(
-            self.subagent_runner(prompt, kwargs), timeout=self.tool_timeout
+            self.subagent_runner(prompt, kwargs), timeout=self.subagent_timeout
         )
         if not isinstance(result, str) or not result.strip():
             return _error(

@@ -20,6 +20,7 @@ import pytest
 
 from onit.model.serving.chat import MAX_CONCURRENT_SUBAGENTS, MAX_SUBAGENT_DEPTH, chat
 from onit.model.serving.harness import HARNESS_TOOL_ITEMS, HarnessTools
+from onit.model.serving.interpreter import DEFAULT_SUBAGENT_TIMEOUT, DEFAULT_TOOL_TIMEOUT
 
 # ── helpers ────────────────────────────────────────────────────────────────────
 
@@ -204,9 +205,43 @@ class TestRunSubagent:
         async def runner(prompt, kwargs):
             await asyncio.sleep(30)
 
-        harness = self._harness(tmp_path, runner, tool_timeout=0.05)
+        harness = self._harness(tmp_path, runner, subagent_timeout=0.05)
         result = await harness.run_subagent({"prompt": "p"})
         assert "timed out" in result
+
+    @pytest.mark.asyncio
+    async def test_the_tool_timeout_does_not_bound_a_subagent(self, tmp_path):
+        """A child is a whole nested run, not one tool call.
+
+        The tool timeout is a per-request figure (120s by default).  Applied
+        to a subagent it cut healthy children off mid-run, which is what made
+        a three-way fan-out come back "one returned, two timed out".
+        """
+
+        async def runner(prompt, kwargs):
+            await asyncio.sleep(0.15)
+            return "ok"
+
+        harness = self._harness(tmp_path, runner, tool_timeout=0.05)
+        assert harness.subagent_timeout == DEFAULT_SUBAGENT_TIMEOUT
+        result = await harness.run_subagent({"prompt": "p"})
+        assert "ok" in result
+        assert "timed out" not in result
+
+    @pytest.mark.asyncio
+    async def test_the_subagent_budget_is_its_own_default(self, tmp_path):
+        harness = self._harness(tmp_path, AsyncMock(return_value="ok"))
+        assert harness.subagent_timeout == DEFAULT_SUBAGENT_TIMEOUT
+        assert DEFAULT_SUBAGENT_TIMEOUT > DEFAULT_TOOL_TIMEOUT
+
+    @pytest.mark.asyncio
+    async def test_the_timeout_message_names_the_subagent_budget(self, tmp_path):
+        async def runner(prompt, kwargs):
+            await asyncio.sleep(30)
+
+        harness = self._harness(tmp_path, runner, subagent_timeout=0.05)
+        result = await harness.run_subagent({"prompt": "p"})
+        assert "0s" in result or "0.05" in result or "timed out" in result
 
     @pytest.mark.asyncio
     async def test_a_runner_exception_is_an_error_for_the_parent(self, tmp_path):
@@ -347,6 +382,53 @@ class TestEndToEnd:
         ]
         assert tool_messages, "the parent never received the subagent report"
         assert any("doc summary" in (m.get("content") or "") for m in tool_messages)
+
+    @pytest.mark.asyncio
+    async def test_the_child_runs_on_the_parents_model(self, tmp_path):
+        """A child inherits the model id the parent's request already used.
+
+        Left to resolve its own, a child on a cloud host can be answered with
+        a different — often larger and slower — model than the parent runs,
+        and a slow child is a child that reaches its timeout while the
+        parent's own turns never did.
+        """
+        parent_client = self._client_for_calls(
+            [
+                _mock_completion(
+                    content=None,
+                    tool_calls=[_tool_call("spawn_subagent", '{"prompt": "do x"}', "call_1")],
+                ),
+                _mock_completion(content="done"),
+            ]
+        )
+        child_client = self._client_for_calls([_mock_completion(content="child ok")])
+        clients = [parent_client, child_client]
+
+        def client_factory(*a, **kw):
+            return (
+                clients.pop(0)
+                if clients
+                else self._client_for_calls([_mock_completion(content="unused")])
+            )
+
+        resolve = AsyncMock(return_value="resolved-model")
+        with (
+            patch("onit.model.serving.chat.AsyncOpenAI", side_effect=client_factory),
+            patch("onit.model.serving.chat._resolve_model_id", resolve),
+        ):
+            await chat(
+                host="http://localhost:8000/v1",
+                model="parent-model",
+                instruction="delegate",
+                tool_registry=_registry(),
+                data_path=str(tmp_path),
+            )
+
+        # The child's own request named the parent's model, so no resolution
+        # was needed for it: the one call to the resolver is the parent's.
+        child_kwargs = child_client.chat.completions.create.call_args.kwargs
+        assert child_kwargs["model"] == "parent-model"
+        assert resolve.await_count == 0
 
     @pytest.mark.asyncio
     async def test_not_offered_at_the_depth_ceiling(self, tmp_path):

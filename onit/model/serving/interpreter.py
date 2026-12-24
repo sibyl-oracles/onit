@@ -71,6 +71,18 @@ DEFAULT_CODE_TIMEOUT = 120.0
 # as the whole block timing out with nothing to show for it.
 DEFAULT_TOOL_TIMEOUT = 120.0
 
+# What one ``spawn_subagent`` call may take.  Deliberately not DEFAULT_TOOL_TIMEOUT:
+# a tool call is one round trip to a server, but a subagent is a whole nested
+# agent run -- its own model turns, its own tool calls, its own retries.  Two
+# minutes is not a budget for that; it is a budget for a single request.  Held
+# at the tool default, a fan-out of three subagents on a cloud endpoint lost
+# whichever children were still working when the clock ran out, and the parent
+# spent the next turn re-delegating them -- the timeout was reporting a healthy
+# run as a failure.  Ten minutes covers a child that thinks, searches and reads
+# a few documents; the parent's own turn still bounds the whole thing, and a
+# child that genuinely wedges is still cut off rather than left to run forever.
+DEFAULT_SUBAGENT_TIMEOUT = 600.0
+
 # Printed output is capped in the child, before it is ever sent up the pipe: a
 # runaway ``while True: print(x)`` should cost a bounded amount of memory in a
 # child that is about to be killed, not an unbounded amount in the parent.

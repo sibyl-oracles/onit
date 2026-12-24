@@ -48,7 +48,7 @@ from .messages import (  # noqa: F401
     _strip_think_blocks,
     _trim_history,
 )
-from .interpreter import DEFAULT_CODE_TIMEOUT, DEFAULT_TOOL_TIMEOUT
+from .interpreter import DEFAULT_CODE_TIMEOUT, DEFAULT_SUBAGENT_TIMEOUT, DEFAULT_TOOL_TIMEOUT
 
 # Subagent nesting ceiling: a run at this depth offers no spawn_subagent, so
 # a child of a child is structurally impossible rather than merely discouraged.
@@ -421,6 +421,14 @@ async def chat(
             child_kwargs = dict(child_kwargs or {})
             if child_kwargs.get("model") is None and _subagent_model:
                 child_kwargs["model"] = _subagent_model
+            # The child inherits this run's model rather than leaving it for
+            # chat() to resolve.  ``model`` is the id the parent's own request
+            # already used, so it is known to be served by this host; passing
+            # None sent every child through the auto-detect path, which on an
+            # Ollama cloud host can answer with a different (often larger and
+            # slower) model than the parent is running -- and a child that
+            # picks a slow model is a child that reaches its timeout while the
+            # parent's own turns never did.
             return await chat(
                 host=host,
                 host_key=host_key,
@@ -438,6 +446,10 @@ async def chat(
                 max_turns=child_kwargs.get("max_turns", None),
                 max_context_tokens=max_context_tokens,
                 num_ctx=num_ctx,
+                # The child's own spawn budget, so a grandchild (where the
+                # depth ceiling allows one) is not silently held to the
+                # parent's tool timeout either.
+                subagent_timeout=kwargs.get("subagent_timeout", DEFAULT_SUBAGENT_TIMEOUT),
                 verbose=False,
             )
 
@@ -461,6 +473,15 @@ async def chat(
         tool_timeout=timeout if timeout and timeout > 0 else DEFAULT_TOOL_TIMEOUT,
         code_timeout=_as_float(
             kwargs.get("code_timeout", DEFAULT_CODE_TIMEOUT), DEFAULT_CODE_TIMEOUT
+        ),
+        # A subagent's budget, kept apart from the tool timeout on purpose: a
+        # child is a whole nested run, and the run's ``timeout`` (often unset,
+        # and 120s when it is not) is a per-request figure.  ``None`` lets the
+        # harness apply DEFAULT_SUBAGENT_TIMEOUT; a config that names
+        # ``subagent_timeout`` overrides it.
+        subagent_timeout=_as_float(
+            kwargs.get("subagent_timeout", DEFAULT_SUBAGENT_TIMEOUT),
+            DEFAULT_SUBAGENT_TIMEOUT,
         ),
         approval_resolver=_harness_approval,
         config_data=kwargs.get("config_data") or None,

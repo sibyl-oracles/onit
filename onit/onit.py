@@ -142,6 +142,12 @@ SERVING_PASSTHROUGH = (
     # models write worse Python than they write JSON.
     "code_execution",
     "code_timeout",
+    # Subagents (docs/SUBAGENTS.md).  A child is a whole nested run, so its
+    # budget is its own key rather than the run's `timeout`: the fan-out
+    # ceiling, the model a child runs on, and how long one child may take.
+    "max_concurrent_subagents",
+    "subagent_model",
+    "subagent_timeout",
 )
 
 
