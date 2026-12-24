@@ -417,7 +417,7 @@ class HarnessTools:
         self.subagent_semaphore = subagent_semaphore
         # Live fan-out, for the status footer.  ``subagent_counts`` is called
         # (with (running, completed)) every time a subagent starts or ends, so
-        # a watching UI can show "1 agent · 3 subagents running" while the
+        # a watching UI can show "3 subagents running" while the
         # work is happening rather than after it.  Absent, the counter is
         # still kept \u2014 a caller can poll it \u2014 but nothing is pushed.
         self.subagents_running = 0

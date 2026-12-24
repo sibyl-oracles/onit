@@ -603,7 +603,7 @@ class ChatUI:
             return ""
         completed = getattr(self, "_subagent_completed", 0)
         plural = "" if running == 1 else "s"
-        tail = f"1 agent, {running} subagent{plural} running"
+        tail = f"{running} subagent{plural} running"
         if completed:
             tail += f", {completed} done"
         return tail

@@ -2026,7 +2026,7 @@ class TestTheFooterIsRenamedByTheFirstAnswer:
 
 # ── subagent fan-out in the status footer ──────────────────────────────────
 class TestSubagentFooter:
-    """The live "1 agent, N subagents running" tail (set_subagent_counts)."""
+    """The live "N subagents running" tail (set_subagent_counts)."""
 
     def _adapter(self, statuses):
         return StreamingAdapter(on_tool_status=statuses.append)
@@ -2036,10 +2036,10 @@ class TestSubagentFooter:
         a = self._adapter(statuses)
         a.set_subagent_counts(3, 0)
         a.start_tool_spinner("search_web", {"query": "q"})
-        assert statuses[-1].endswith("— 1 agent, 3 subagents running")
+        assert statuses[-1].endswith("— 3 subagents running")
         a.set_subagent_counts(2, 1)
         a.show_tool_done("search_web", "ok")
-        assert statuses[-1].endswith("— 1 agent, 2 subagents running, 1 done")
+        assert statuses[-1].endswith("— 2 subagents running, 1 done")
 
     def test_no_suffix_when_nothing_is_delegated(self):
         statuses = []
@@ -2065,4 +2065,4 @@ class TestSubagentFooter:
         a = self._adapter(statuses)
         a.set_subagent_counts(1, 0)
         a.verification_start()
-        assert statuses[-1].endswith("— 1 agent, 1 subagent running")
+        assert statuses[-1].endswith("— 1 subagent running")

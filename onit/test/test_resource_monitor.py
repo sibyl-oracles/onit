@@ -131,16 +131,16 @@ def test_subagent_tail_shows_live_counts():
     ui = ChatUI()
     assert ui._subagent_tail() == ""
     ui.set_subagent_counts(3, 0)
-    assert ui._subagent_tail() == "1 agent, 3 subagents running"
+    assert ui._subagent_tail() == "3 subagents running"
     ui.set_subagent_counts(1, 2)
-    assert ui._subagent_tail() == "1 agent, 1 subagent running, 2 done"
+    assert ui._subagent_tail() == "1 subagent running, 2 done"
     ui.set_subagent_counts(0, 3)
     assert ui._subagent_tail() == ""
     # The stats footer carries the same tail.
     ui.set_subagent_counts(2, 1)
     ui.model_name = "test-model"
     stats = "".join(str(seg) for seg in ui._stats_group())
-    assert "1 agent, 2 subagents running, 1 done" in stats
+    assert "2 subagents running, 1 done" in stats
 
 
 def test_ticker_bottom_row_carries_subagent_tail():

@@ -805,10 +805,10 @@ class StreamingAdapter:
     def _subagent_suffix(self) -> str:
         """The live fan-out, as a readable tail on the status line.
 
-        "1 agent" is this run; it is named only while it has work delegated,
-        because an agent running nothing is not a fact worth a line.  The
-        completed count rides along so a batch visibly drains rather than
-        vanishing the moment its last child returns.
+        Subagent counts only, without "1 agent" — this run is the only agent
+        here, so naming it adds nothing.  The completed count rides along so a
+        batch visibly drains rather than vanishing the moment its last child
+        returns.
         """
         r = self._subagent_running
         if r <= 0:
@@ -817,7 +817,7 @@ class StreamingAdapter:
         tail = f"{r} subagent{'s' if r != 1 else ''} running"
         if c:
             tail += f", {c} done"
-        return f" — 1 agent, {tail}"
+        return f" — {tail}"
 
     def _emit_status(self, text: str) -> None:
         """Push a status line with the live subagent count appended."""
