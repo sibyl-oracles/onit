@@ -200,6 +200,38 @@ def _adapt_messages_for_ollama(messages: list) -> list:
 
     adapted = []
     for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") == "tool":
+            # The Ollama client's Message model has ``tool_name`` and no
+            # ``name``/``tool_call_id`` fields, so it silently drops both
+            # on a tool message (pydantic ignores unknown keys).  Servers
+            # that validate tool messages then reject the request with
+            # 500 "tool message has no name or call ID".  Rename here, at
+            # the one place every Ollama request passes through.
+            new_tool = {k: v for k, v in msg.items()
+                        if k not in ("name", "tool_call_id")}
+            if msg.get("name"):
+                new_tool["tool_name"] = msg["name"]
+            if isinstance(new_tool.get("content"), list):
+                # Reuse the part-flattening below by falling through to
+                # the generic path for the content, keeping tool_name.
+                text_parts, images = [], []
+                for part in new_tool["content"]:
+                    if isinstance(part, dict) and part.get("type") == "text":
+                        text_parts.append(_strip_rich_markup(part.get("text", "")))
+                    elif isinstance(part, dict) and part.get("type") == "image_url":
+                        url = (part.get("image_url") or {}).get("url", "")
+                        payload = url.split("base64,", 1)[1] if "base64," in url else url
+                        if payload:
+                            images.append(payload)
+                    else:
+                        text_parts.append(_strip_rich_markup(str(part)))
+                new_tool["content"] = "\n".join(text_parts)
+                if images:
+                    new_tool["images"] = [_ollama_image(p) for p in images]
+            elif isinstance(new_tool.get("content"), str):
+                new_tool["content"] = _strip_rich_markup(new_tool["content"])
+            adapted.append(new_tool)
+            continue
         if not isinstance(msg, dict) or not isinstance(msg.get("content"), list):
             # Strip Rich markup from string content
             if isinstance(msg, dict) and isinstance(msg.get("content"), str):

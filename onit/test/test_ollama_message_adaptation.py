@@ -57,10 +57,25 @@ def test_image_moves_to_images_field_as_bare_base64():
 def test_string_content_passes_through_untouched():
     msgs = [
         {"role": "user", "content": "hello"},
-        {"role": "tool", "content": "plain result", "name": "bash"},
     ]
     out = _adapt_messages_for_ollama(msgs)
     assert out == msgs  # same dicts, no copies, no extra keys
+
+
+def test_tool_message_name_becomes_tool_name():
+    """The installed ollama client (0.6.x) has only ``tool_name`` on Message;
+    ``name``/``tool_call_id`` are silently dropped by pydantic, so servers
+    that validate tool messages 500 with "tool message has no name or call
+    ID".  The adapter must rename, and must not mutate the caller's history."""
+    msgs = [
+        {"role": "tool", "content": "plain result", "name": "bash", "tool_call_id": "call_1"},
+    ]
+    out = _adapt_messages_for_ollama(msgs)
+    assert out[0]["tool_name"] == "bash"
+    assert "name" not in out[0] and "tool_call_id" not in out[0]
+    assert out[0]["content"] == "plain result"
+    # original history untouched
+    assert "name" in msgs[0] and "tool_name" not in msgs[0]
 
 
 def test_original_history_is_not_mutated():
