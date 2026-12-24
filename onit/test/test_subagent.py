@@ -482,3 +482,68 @@ class TestEndToEnd:
         ]
         assert any("report a" in t for t in tool_contents)
         assert any("report b" in t for t in tool_contents)
+
+
+class TestSubagentCounts:
+    """The live fan-out the status footer shows (set_subagent_counts)."""
+
+    def _harness(self, tmp_path, runner, **kw):
+        return HarnessTools(data_path=str(tmp_path), subagent_runner=runner, **kw)
+
+    @pytest.mark.asyncio
+    async def test_counts_report_start_and_finish(self, tmp_path):
+        seen = []
+
+        async def runner(prompt, kwargs):
+            return "ok"
+
+        h = self._harness(tmp_path, runner, on_subagent_counts=lambda r, c: seen.append((r, c)))
+        await h.run_subagent({"prompt": "p"})
+        # started: 1 running, 0 done; finished: 0 running, 1 done
+        assert seen == [(1, 0), (0, 1)]
+
+    @pytest.mark.asyncio
+    async def test_concurrent_batch_shows_running_then_drains(self, tmp_path):
+        seen = []
+
+        async def runner(prompt, kwargs):
+            await asyncio.sleep(0.05)
+            return f"done {prompt}"
+
+        h = self._harness(tmp_path, runner, on_subagent_counts=lambda r, c: seen.append((r, c)))
+        await asyncio.gather(*(h.run_subagent({"prompt": str(i)}) for i in range(3)))
+        assert max(r for r, _ in seen) == 3  # peak: three at once
+        assert seen[-1] == (0, 3)  # drained: none running, three done
+
+    @pytest.mark.asyncio
+    async def test_a_failing_subagent_still_decrements(self, tmp_path):
+        seen = []
+
+        async def runner(prompt, kwargs):
+            raise RuntimeError("boom")
+
+        h = self._harness(tmp_path, runner, on_subagent_counts=lambda r, c: seen.append((r, c)))
+        result = await h.run_subagent({"prompt": "p"})
+        assert "could not be run" in result
+        assert seen[-1] == (0, 1)  # finished is published even on failure
+
+    @pytest.mark.asyncio
+    async def test_a_failing_callback_never_fails_the_tool(self, tmp_path):
+        async def runner(prompt, kwargs):
+            return "ok"
+
+        def bad_callback(r, c):
+            raise RuntimeError("callback boom")
+
+        h = self._harness(tmp_path, runner, on_subagent_counts=bad_callback)
+        result = await h.run_subagent({"prompt": "p"})
+        assert "Subagent report:" in result
+
+    @pytest.mark.asyncio
+    async def test_no_callback_still_tracks_the_counts(self, tmp_path):
+        async def runner(prompt, kwargs):
+            return "ok"
+
+        h = self._harness(tmp_path, runner)
+        await h.run_subagent({"prompt": "p"})
+        assert (h.subagents_running, h.subagents_completed) == (0, 1)

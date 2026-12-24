@@ -467,6 +467,11 @@ async def chat(
         subagent_runner=subagent_runner,
         agent_depth=agent_depth,
         subagent_semaphore=subagent_semaphore,
+        on_subagent_counts=(
+            chat_ui.set_subagent_counts
+            if chat_ui is not None and hasattr(chat_ui, "set_subagent_counts")
+            else None
+        ),
     )
     # The memory wiki, offered as a tool when the store has pages and the
     # autonomy level admits it.  The gate is here rather than in the

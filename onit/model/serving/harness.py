@@ -371,6 +371,7 @@ class HarnessTools:
         subagent_runner=None,
         agent_depth: int = 0,
         subagent_semaphore=None,
+        on_subagent_counts=None,
     ):
         self.enabled = bool(enabled)
         self.data_path = data_path or ""
@@ -414,6 +415,14 @@ class HarnessTools:
         self.subagent_runner = subagent_runner
         self.agent_depth = int(agent_depth)
         self.subagent_semaphore = subagent_semaphore
+        # Live fan-out, for the status footer.  ``subagent_counts`` is called
+        # (with (running, completed)) every time a subagent starts or ends, so
+        # a watching UI can show "1 agent · 3 subagents running" while the
+        # work is happening rather than after it.  Absent, the counter is
+        # still kept \u2014 a caller can poll it \u2014 but nothing is pushed.
+        self.subagents_running = 0
+        self.subagents_completed = 0
+        self.on_subagent_counts = on_subagent_counts
         # Run state, kept current by the loop.
         self.prompt_tokens = 0
         self.turns = 0
@@ -834,6 +843,7 @@ class HarnessTools:
                 "the prompt."
             )
         semaphore = self.subagent_semaphore
+        self._subagent_started()
         try:
             if semaphore is not None:
                 async with semaphore:
@@ -850,6 +860,24 @@ class HarnessTools:
         except Exception as e:  # a runner that cannot start is a tool error
             logger.warning("spawn_subagent failed: %s", e)
             return _error(f"the subagent could not be run: {e}")
+        finally:
+            self._subagent_finished()
+
+    def _subagent_started(self) -> None:
+        self.subagents_running += 1
+        self._publish_subagent_counts()
+
+    def _subagent_finished(self) -> None:
+        self.subagents_running = max(0, self.subagents_running - 1)
+        self.subagents_completed += 1
+        self._publish_subagent_counts()
+
+    def _publish_subagent_counts(self) -> None:
+        if self.on_subagent_counts is not None:
+            try:
+                self.on_subagent_counts(self.subagents_running, self.subagents_completed)
+            except Exception:
+                pass  # a status callback that fails must never fail the tool
 
     async def _run_subagent_call(self, arguments: dict, prompt: str) -> str:
         kwargs: dict = {"agent_depth": self.agent_depth + 1}

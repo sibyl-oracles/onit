@@ -585,6 +585,11 @@ class ChatUI:
         res = self._resource_line(max_width=self.console.size.width - 4)
         if res:
             stats = f"{stats} · {res}"
+        # Live fan-out, when the run has work delegated right now: the same
+        # footer that says how fast the run is going says what it is waiting
+        # on.  Gone the moment the last subagent returns.
+        if getattr(self, "_subagent_running", 0) > 0:
+            stats = f"{stats} · 1 agent, {self._subagent_running} subagent(s) running, {self._subagent_completed} done"
         return [Align.left(Text(stats, style="dim"))]
 
     def _resource_line(self, max_width: "int | None" = None) -> str:
@@ -1799,6 +1804,17 @@ class ChatUI:
         """Seconds since the turn was submitted, or since the stream started."""
         start = self._turn_start_time or self._stream_start_time
         return time.monotonic() - start if start else 0.0
+
+    def set_subagent_counts(self, running: int, completed: int) -> None:
+        """Live subagent fan-out, shown in the terminal spinner line.
+
+        The terminal footer composes its own line from the spinner text, so
+        the counts are parked where that footer already reads them; updating
+        it live would repaint the console for a number that changes twice a
+        second at most.
+        """
+        self._subagent_running = running
+        self._subagent_completed = completed
 
     def set_metrics(self, sink: dict) -> None:
         """Adopt the run's live token/timing accounting (see TurnMetrics).

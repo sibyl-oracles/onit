@@ -655,6 +655,13 @@ class StreamingAdapter:
         self._batch_done = 0
         self._batch_label = ""
         self._current_label = ""
+        # Live subagent fan-out, pushed by the harness.  Kept as state rather
+        # than repainted directly: the footer line is composed from whatever
+        # is happening now (a batch, a spinner, or thinking) plus this count,
+        # so a subagent starting mid-batch amends the next line instead of
+        # overwriting the batch progress.
+        self._subagent_running = 0
+        self._subagent_completed = 0
         # Which phase the run is in, so the gaps between tool calls — where
         # most of a long run is actually spent — say something.
         self._saw_tool = False
@@ -687,6 +694,11 @@ class StreamingAdapter:
     def set_metrics(self, sink: dict) -> None:
         """Adopt the run's live token/timing accounting (see TurnMetrics)."""
         self._metrics = sink
+
+    def set_subagent_counts(self, running: int, completed: int) -> None:
+        """Live subagent fan-out from the harness (the status footer)."""
+        self._subagent_running = running
+        self._subagent_completed = completed
 
     def stream_start(self):
         self._content = ""
@@ -790,6 +802,28 @@ class StreamingAdapter:
             print(f"{name}({arguments})")
 
     # ── phase reporting ──────────────────────────────────────────
+    def _subagent_suffix(self) -> str:
+        """The live fan-out, as a readable tail on the status line.
+
+        "1 agent" is this run; it is named only while it has work delegated,
+        because an agent running nothing is not a fact worth a line.  The
+        completed count rides along so a batch visibly drains rather than
+        vanishing the moment its last child returns.
+        """
+        r = self._subagent_running
+        if r <= 0:
+            return ""
+        c = self._subagent_completed
+        tail = f"{r} subagent{'s' if r != 1 else ''} running"
+        if c:
+            tail += f", {c} done"
+        return f" — 1 agent, {tail}"
+
+    def _emit_status(self, text: str) -> None:
+        """Push a status line with the live subagent count appended."""
+        if self._on_tool_status:
+            self._on_tool_status(f"{text}{self._subagent_suffix()}")
+
     def _idle_status(self) -> str:
         """What to say between tool calls, when the model is generating.
 
@@ -824,22 +858,19 @@ class StreamingAdapter:
         # The opener says the most it can; the progress counts that follow it
         # keep the short form, so the line does not grow past reading width.
         self._batch_label = tool_batch_activity(calls)
-        if self._on_tool_status:
-            self._on_tool_status(tool_batch_text(calls))
+        self._emit_status(tool_batch_text(calls))
 
     def end_tool_batch(self):
         self._batch_total = 0
         self._batch_done = 0
         self._batch_label = ""
-        if self._on_tool_status:
-            self._on_tool_status(self._idle_status())
+        self._emit_status(self._idle_status())
 
     def start_tool_spinner(self, name, arguments):
         self._saw_tool = True
         if not self._batch_total:
             self._current_label = self._tool_status(name, arguments)
-            if self._on_tool_status:
-                self._on_tool_status(self._current_label)
+            self._emit_status(self._current_label)
 
     def stop_tool_spinner(self):
         # Inside a batch the calls finish in any order, so one of them going
@@ -847,8 +878,7 @@ class StreamingAdapter:
         # instead, and clearing here would only flicker.
         if not self._batch_total:
             self._current_label = ""
-            if self._on_tool_status:
-                self._on_tool_status(self._idle_status())
+            self._emit_status(self._idle_status())
 
     def show_tool_done(self, name, result, success=True):
         if self._on_tool_status:
@@ -856,9 +886,9 @@ class StreamingAdapter:
                 self._batch_done += 1
                 done = f"{self._batch_done} of {self._batch_total} done"
                 stem = self._batch_label.rstrip("… ")
-                self._on_tool_status(f"{stem} — {done}…" if stem else f"{done}…")
+                self._emit_status(f"{stem} — {done}…" if stem else f"{done}…")
             else:
-                self._on_tool_status(self._idle_status())
+                self._emit_status(self._idle_status())
         if self.show_logs:
             truncated = result[:500] + "..." if len(result) > 500 else result
             print(f"{name} returned: {truncated}")
@@ -928,8 +958,7 @@ class StreamingAdapter:
         already on the client's screen, and this is work happening behind it.
         """
         self._verifying = True
-        if self._on_tool_status:
-            self._on_tool_status(_STATUS_VERIFYING)
+        self._emit_status(_STATUS_VERIFYING)
 
     def verification_end(self, answer: str, note: str) -> None:
         """The fast check is done.
@@ -938,6 +967,8 @@ class StreamingAdapter:
         every client already replaces what it streamed with the final response.
         """
         self._verifying = False
+        self._subagent_running = 0
+        self._subagent_completed = 0
         if self._on_tool_status:
             self._on_tool_status("")
 

@@ -2022,3 +2022,47 @@ class TestTheFooterIsRenamedByTheFirstAnswer:
 
         assert onit.chat_ui.session_name == "review-onit-codebase"
         assert onit.session_name == "review-onit-codebase"
+
+
+# ── subagent fan-out in the status footer ──────────────────────────────────
+class TestSubagentFooter:
+    """The live "1 agent, N subagents running" tail (set_subagent_counts)."""
+
+    def _adapter(self, statuses):
+        return StreamingAdapter(on_tool_status=statuses.append)
+
+    def test_suffix_appends_while_subagents_run(self):
+        statuses = []
+        a = self._adapter(statuses)
+        a.set_subagent_counts(3, 0)
+        a.start_tool_spinner("search_web", {"query": "q"})
+        assert statuses[-1].endswith("— 1 agent, 3 subagents running")
+        a.set_subagent_counts(2, 1)
+        a.show_tool_done("search_web", "ok")
+        assert statuses[-1].endswith("— 1 agent, 2 subagents running, 1 done")
+
+    def test_no_suffix_when_nothing_is_delegated(self):
+        statuses = []
+        a = self._adapter(statuses)
+        a.start_tool_spinner("read_file", {"path": "/data/docs/policy.pdf"})
+        assert statuses == ["Reading policy.pdf…"]
+        assert "agent" not in statuses[0]
+
+    def test_count_resets_when_the_run_ends(self):
+        statuses = []
+        a = self._adapter(statuses)
+        a.set_subagent_counts(1, 0)
+        a.verification_start()
+        assert statuses[-1].endswith("1 subagent running")
+        a.verification_end("answer", "")
+        assert (a._subagent_running, a._subagent_completed) == (0, 0)
+        # a later line carries no stale tail
+        a.start_tool_spinner("read_file", {"path": "/x.pdf"})
+        assert "agent" not in statuses[-1]
+
+    def test_singular_subagent(self):
+        statuses = []
+        a = self._adapter(statuses)
+        a.set_subagent_counts(1, 0)
+        a.verification_start()
+        assert statuses[-1].endswith("— 1 agent, 1 subagent running")
