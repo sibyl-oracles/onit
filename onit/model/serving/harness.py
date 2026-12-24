@@ -910,12 +910,8 @@ class HarnessTools:
             # The model's explicit per-call budget.  Bounded below by a token
             # run (no 1s children) and above by the harness default x4, so a
             # model cannot park a runaway child for an hour unbounded.
-            timeout = min(
-                max(float(arguments["timeout"]), 30.0), self.subagent_timeout * 4
-            )
-        result = await asyncio.wait_for(
-            self.subagent_runner(prompt, kwargs), timeout=timeout
-        )
+            timeout = min(max(float(arguments["timeout"]), 30.0), self.subagent_timeout * 4)
+        result = await asyncio.wait_for(self.subagent_runner(prompt, kwargs), timeout=timeout)
         if not isinstance(result, str) or not result.strip():
             return _error(
                 "the subagent returned nothing usable. Re-run it with a more "
