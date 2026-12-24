@@ -2287,15 +2287,21 @@ async def _ollama_process_streaming_response(
                 on_first_token()
                 on_first_token = None
 
-            # Tool calls arrive complete in the final chunk
+            # Tool calls arrive as whole objects, not deltas.  They used to
+            # come only in the final chunk, and this code assumed that; the
+            # server now streams one call per chunk, so overwriting per chunk
+            # kept only the LAST call and serialized every parallel
+            # spawn_subagent batch into three turns.  Accumulate instead.
             if chunk.message.tool_calls:
-                # Ollama delivers tool calls whole in the final chunk, so the
-                # fold happens here rather than per-delta -- same decision,
-                # only later, because that is all the earlier this path knows.
+                # The fold happens on the first chunk carrying a call rather
+                # than per-delta -- same decision, only later.
                 if chat_ui and not folded:
                     folded = True
                     chat_ui.stream_fold(_step_summary(full_content))
-                tool_calls = chunk.message.tool_calls
+                if tool_calls is None:
+                    tool_calls = list(chunk.message.tool_calls)
+                else:
+                    tool_calls.extend(chunk.message.tool_calls)
 
             # Capture token counts from final chunk. prompt_eval_count drives
             # context tracking; eval_count is what the turn actually generated,
