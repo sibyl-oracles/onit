@@ -18,7 +18,10 @@ This rides on properties the codebase already has:
   dispatch is local (`tools_exec.py` answers `harness.handles()` calls in
   process).
 - **Parallelism is free**: multiple `spawn_subagent` calls in one turn are
-  gathered concurrently by the existing parallel tool dispatcher.
+  gathered concurrently by the existing parallel tool dispatcher. The
+  chat-completions request is sent with `parallel_tool_calls: True` — some
+  OpenAI-compatible servers default it to False and force one tool call per
+  turn, which would re-serialize whatever the model asked to batch.
 - **Cleanup is structural**: a coroutine, not a process. When the parent's
   turn ends (or is cancelled), the child unwinds with it. No lifecycle code.
 
@@ -31,7 +34,8 @@ Name: `spawn_subagent`.
 | prompt    | string | yes      | The subagent's task. Self-contained: the child does not       |
 |           |        |          | see the parent's conversation.                               |
 | model     | string | no       | Override the child's model (e.g. a cheaper one).              |
-| max_turns | int    | no       | Cap on the child's agentic-loop iterations.                   |
+| max_turns | int    | no       | Cap on the child's agentic-loop iterations; when absent the   |
+|           |        |          | child inherits the parent run's cap (unbounded by default).   |
 
 Offered only when `agent_depth < MAX_SUBAGENT_DEPTH` (default 2), so
 grandchildren are structurally impossible, and only when the run has other
