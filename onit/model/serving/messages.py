@@ -207,8 +207,7 @@ def _adapt_messages_for_ollama(messages: list) -> list:
             # that validate tool messages then reject the request with
             # 500 "tool message has no name or call ID".  Rename here, at
             # the one place every Ollama request passes through.
-            new_tool = {k: v for k, v in msg.items()
-                        if k not in ("name", "tool_call_id")}
+            new_tool = {k: v for k, v in msg.items() if k not in ("name", "tool_call_id")}
             if msg.get("name"):
                 new_tool["tool_name"] = msg["name"]
             if isinstance(new_tool.get("content"), list):
