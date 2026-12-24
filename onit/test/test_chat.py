@@ -1956,6 +1956,7 @@ class TestHarnessToolsInChat:
             "note_read",
             "result_read",
             "result_grep",
+            "spawn_subagent",
         }
 
     @pytest.mark.asyncio

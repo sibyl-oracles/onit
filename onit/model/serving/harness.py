@@ -36,6 +36,7 @@ Cross-session learning is a different thing with different rules — see
 that document's offline, gated Reflector, never a shared directory.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -133,6 +134,43 @@ HARNESS_TOOL_ITEMS: list[dict] = [
                 "type": "object",
                 "properties": {"key": _NOTE_KEY_SCHEMA},
                 "required": ["key"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "spawn_subagent",
+            "description": (
+                "Delegate a self-contained subtask to a subagent — a nested agent run "
+                "with its own context and tools that works on it and returns one final "
+                "report. Use it for parallelizable subtasks, or a deep dive whose "
+                "intermediate steps would fill this conversation. The subagent sees "
+                "only the prompt you give it: include everything it needs. It cannot "
+                "spawn subagents of its own."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": (
+                            "The subagent's task, self-contained: it does not see this "
+                            "conversation. State the goal, the relevant facts, and what "
+                            "the final report should contain."
+                        ),
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model override for the subagent (e.g. a cheaper one).",
+                    },
+                    "max_turns": {
+                        "type": "integer",
+                        "description": "Optional cap on the subagent's tool-loop iterations.",
+                    },
+                },
+                "required": ["prompt"],
                 "additionalProperties": False,
             },
         },
@@ -275,7 +313,10 @@ _SPEC_BY_NAME[WIKI_SEARCH_ITEM["function"]["name"]] = WIKI_SEARCH_ITEM
 # context_status needs nothing but the loop's own counters; the note tools need
 # somewhere on disk to write.  A run without a data_path gets the first and not
 # the other two — offering a tool that can only fail is worse than not offering it.
-ALWAYS_AVAILABLE = ("context_status",)
+# The subagent tool needs nothing on disk: the child it runs is a nested
+# chat() call, not a session of its own.  It is gated on depth rather than on
+# a data_path, by the `subagent_available` flag chat() sets (see names below).
+ALWAYS_AVAILABLE = ("context_status", "spawn_subagent")
 NEEDS_DATA_PATH = ("note_write", "note_read", "result_read", "result_grep")
 # Off unless a deployment asks for it: this one runs model-written Python.
 NEEDS_CODE_EXECUTION = ("run_code",)
@@ -325,6 +366,9 @@ class HarnessTools:
         code_timeout: float = DEFAULT_CODE_TIMEOUT,
         approval_resolver=None,
         config_data: dict | None = None,
+        subagent_runner=None,
+        agent_depth: int = 0,
+        subagent_semaphore=None,
     ):
         self.enabled = bool(enabled)
         self.data_path = data_path or ""
@@ -357,6 +401,17 @@ class HarnessTools:
         # rest of the run's wiring; the store it points at is the one
         # this run's autonomy level was decided for.
         self.config_data = config_data or {}
+        # Subagents (see docs/SUBAGENTS.md).  ``subagent_runner`` is the
+        # async callable the tool drives — chat(), supplied by chat() itself,
+        # already bound to everything this run cannot know (host, key,
+        # registry, UI wiring).  ``agent_depth`` is this run's nesting level;
+        # the tool is offered only while the ceiling allows another layer, so
+        # a child cannot spawn grandchildren.  ``subagent_semaphore`` bounds
+        # the fan-out across one run.  All default off/absent: a deployment
+        # that never passes them gets a harness without the tool.
+        self.subagent_runner = subagent_runner
+        self.agent_depth = int(agent_depth)
+        self.subagent_semaphore = subagent_semaphore
         # Run state, kept current by the loop.
         self.prompt_tokens = 0
         self.turns = 0
@@ -380,7 +435,10 @@ class HarnessTools:
             # run_code needs somewhere to run, not somewhere to write: a
             # session with no data_path still benefits from doing five steps
             # in one turn.
-            return ALWAYS_AVAILABLE + (NEEDS_CODE_EXECUTION if self.code_execution else ())
+            offered = ALWAYS_AVAILABLE + (NEEDS_CODE_EXECUTION if self.code_execution else ())
+            if self.subagent_runner is None:
+                offered = tuple(n for n in offered if n != "spawn_subagent")
+            return offered
         offered = ALWAYS_AVAILABLE + NEEDS_DATA_PATH
         if not self.results.enabled:
             offered = tuple(n for n in offered if not n.startswith("result_"))
@@ -388,6 +446,11 @@ class HarnessTools:
             offered += NEEDS_CODE_EXECUTION
         if self.wiki_available:
             offered += ("wiki_search",)
+        # spawn_subagent rides with ALWAYS_AVAILABLE but only from chat(),
+        # which knows the depth ceiling and owns the child runner; a harness
+        # built without one (tests, direct use) never offers it.
+        if self.subagent_runner is None:
+            offered = tuple(n for n in offered if n != "spawn_subagent")
         return offered
 
     def handles(self, name: str) -> bool:
@@ -720,12 +783,18 @@ class HarnessTools:
         return arguments
 
     async def adispatch(self, name: str, arguments: dict) -> str | None:
-        """Every harness tool, including the one that has to be awaited.
+        """Every harness tool, including the ones that have to be awaited.
 
-        ``run_code`` drives a child process and answers tool calls from it, so
-        it cannot be synchronous.  Everything else still is, and goes through
+        ``run_code`` drives a child process and answers tool calls from it, and
+        ``spawn_subagent`` drives a nested chat() run — neither can be
+        synchronous.  Everything else still is, and goes through
         :meth:`dispatch` unchanged.
         """
+        if name == "spawn_subagent" and self.handles(name):
+            prepared = self._prepare(name, arguments)
+            if isinstance(prepared, str):
+                return prepared
+            return await self.run_subagent(prepared)
         if name != "run_code" or not self.handles(name):
             return self.dispatch(name, arguments)
         prepared = self._prepare(name, arguments)
@@ -736,6 +805,65 @@ class HarnessTools:
         except Exception as e:  # an interpreter that will not start is a tool error
             logger.warning("run_code failed: %s", e)
             return _error(f"the code could not be run: {e}")
+
+    async def run_subagent(self, arguments: dict) -> str:
+        """The spawn_subagent tool: one nested chat() run, one report back.
+
+        The runner is the chat() callable the parent's chat() supplied, already
+        bound to everything a child cannot decide for itself (host, key,
+        endpoint, the tool registry, the silent-UI wiring, this run's
+        data_path and session_id).  Here only the per-call arguments are
+        applied: the prompt, an optional model override, an optional turn cap,
+        and the depth bump that makes grandchildren structurally impossible —
+        the child's chat() builds a harness at depth+1, which is at or past
+        MAX_SUBAGENT_DEPTH and therefore offers no spawn tool.
+
+        Errors are returned as strings, the way every other tool answers: a
+        failed delegation is information for the parent model, not a reason to
+        unwind its turn.
+        """
+        if self.subagent_runner is None:  # unavailable, so normally unreachable
+            return _error("spawn_subagent is not available in this run.")
+        prompt = (arguments.get("prompt") or "").strip()
+        if not prompt:
+            return _error(
+                "spawn_subagent was called with an empty prompt. The subagent "
+                "sees nothing else of this conversation — state the task in "
+                "the prompt."
+            )
+        semaphore = self.subagent_semaphore
+        try:
+            if semaphore is not None:
+                async with semaphore:
+                    return await self._run_subagent_call(arguments, prompt)
+            return await self._run_subagent_call(arguments, prompt)
+        except asyncio.TimeoutError:
+            return _error(
+                f"the subagent timed out after {self.tool_timeout:.0f}s. "
+                "Its partial work is lost — split the task and delegate "
+                "smaller pieces, or do it here."
+            )
+        except asyncio.CancelledError:
+            raise  # the parent's turn is ending; unwind with it
+        except Exception as e:  # a runner that cannot start is a tool error
+            logger.warning("spawn_subagent failed: %s", e)
+            return _error(f"the subagent could not be run: {e}")
+
+    async def _run_subagent_call(self, arguments: dict, prompt: str) -> str:
+        kwargs: dict = {"agent_depth": self.agent_depth + 1}
+        if arguments.get("model"):
+            kwargs["model"] = arguments["model"]
+        if arguments.get("max_turns"):
+            kwargs["max_turns"] = int(arguments["max_turns"])
+        result = await asyncio.wait_for(
+            self.subagent_runner(prompt, kwargs), timeout=self.tool_timeout
+        )
+        if not isinstance(result, str) or not result.strip():
+            return _error(
+                "the subagent returned nothing usable. Re-run it with a more "
+                "explicit prompt, or do the task here."
+            )
+        return f"Subagent report:\n─────────────────\n{result.strip()}"
 
     def dispatch(self, name: str, arguments: dict) -> str | None:
         """Run a harness tool and return its result, or None if ``name`` is not one."""

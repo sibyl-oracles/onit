@@ -50,6 +50,12 @@ from .messages import (  # noqa: F401
 )
 from .interpreter import DEFAULT_CODE_TIMEOUT, DEFAULT_TOOL_TIMEOUT
 
+# Subagent nesting ceiling: a run at this depth offers no spawn_subagent, so
+# a child of a child is structurally impossible rather than merely discouraged.
+MAX_SUBAGENT_DEPTH = 2
+# Default bound on spawn_subagent calls gathered in one parent turn.
+MAX_CONCURRENT_SUBAGENTS = 4
+
 # Re-exported for backward compatibility: tests and other modules import these
 # from chat.  Task 2.3 moved the tool-dispatch machinery into tools_exec.py.
 from .tools_exec import (  # noqa: F401
@@ -397,6 +403,49 @@ async def chat(
             timeout if timeout and timeout > 0 else DEFAULT_TOOL_TIMEOUT,
         )
 
+    # Subagents (docs/SUBAGENTS.md).  Built before the harness, which takes
+    # the runner.  ``agent_depth`` is this run's nesting level: 0 for a
+    # top-level run, 1 for a child of one.  The runner is a closure over this
+    # call's own wiring, handed to the harness, which offers spawn_subagent
+    # only while the ceiling allows another layer below — so a child cannot
+    # spawn grandchildren, and a harness without a runner never offers the
+    # tool at all.  One semaphore bounds the fan-out per run; a child gets
+    # its own, so the parent's is not consumed by the children's calls.
+    agent_depth = max(0, int(kwargs.get("agent_depth", 0) or 0))
+    subagent_runner = None
+    subagent_semaphore = None
+    if tools and agent_depth < MAX_SUBAGENT_DEPTH:
+        _subagent_model = kwargs.get("subagent_model", None)
+
+        async def _subagent_runner(prompt, child_kwargs=None):
+            child_kwargs = dict(child_kwargs or {})
+            if child_kwargs.get("model") is None and _subagent_model:
+                child_kwargs["model"] = _subagent_model
+            return await chat(
+                host=host,
+                host_key=host_key,
+                endpoint_name=endpoint_name,
+                model=child_kwargs.get("model") or model,
+                instruction=prompt,
+                tool_registry=tool_registry,
+                timeout=timeout,
+                think=think,
+                data_path=data_path,
+                session_id=session_id,
+                chat_ui=None,  # a silent run: no one is watching the child
+                harness_tools=True,
+                agent_depth=child_kwargs.get("agent_depth", agent_depth + 1),
+                max_turns=child_kwargs.get("max_turns", None),
+                max_context_tokens=max_context_tokens,
+                num_ctx=num_ctx,
+                verbose=False,
+            )
+
+        subagent_runner = _subagent_runner
+        subagent_semaphore = asyncio.Semaphore(
+            max(1, int(kwargs.get("max_concurrent_subagents", MAX_CONCURRENT_SUBAGENTS)))
+        )
+
     harness = HarnessTools(
         data_path=data_path,
         max_context_tokens=max_context_tokens,
@@ -415,6 +464,9 @@ async def chat(
         ),
         approval_resolver=_harness_approval,
         config_data=kwargs.get("config_data") or None,
+        subagent_runner=subagent_runner,
+        agent_depth=agent_depth,
+        subagent_semaphore=subagent_semaphore,
     )
     # The memory wiki, offered as a tool when the store has pages and the
     # autonomy level admits it.  The gate is here rather than in the
