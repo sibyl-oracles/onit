@@ -1102,13 +1102,21 @@ class TestMultipleOllamaKeys:
 class TestFileSecretsOptIn:
     """The plaintext secrets.yaml fallback never activates by default.
 
-    Deleting ~/.onit/secrets.yaml must be enough to be rid of it: with no
-    OS keychain, secrets either go to the keychain, to env vars, or nowhere
+    Deleting ~/.onit/secrets.yaml must be enough to be rid of it: with a
+    working OS keychain, secrets go to the keychain, to env vars, or nowhere
     -- the file is only written when ONIT_ALLOW_FILE_SECRETS is set.
+
+    "No usable keychain" is the exception, and it is deliberate: there the
+    file is the only store, so it is read without an opt-in. Refusing would
+    lose a key the person already agreed to save, and it is exactly what
+    made a key saved on a keyring-less Ubuntu box vanish from the endpoint
+    table once the keyring package was installed without a Secret Service.
     """
 
-    def _patch(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", False)
+    def _patch(self, monkeypatch, tmp_path, keychain: bool = True):
+        """A box with a working keychain (default) or one with none."""
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", keychain)
+        monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: keychain)
         monkeypatch.setattr(setup_mod, "_SECRETS_PATH", tmp_path / "secrets.yaml")
         monkeypatch.delenv("ONIT_ALLOW_FILE_SECRETS", raising=False)
         # env vars outrank the keychain and the file; clear the mapped one
@@ -1150,6 +1158,36 @@ class TestFileSecretsOptIn:
         for v in ("", "0", "false", "no", "off", "2"):
             monkeypatch.setenv("ONIT_ALLOW_FILE_SECRETS", v)
             assert setup_mod._file_secrets_allowed() is False
+
+    def test_no_keychain_does_not_opt_the_file_in_by_itself(self, monkeypatch, tmp_path):
+        """A missing keychain is not consent: the file stays off until asked.
+
+        An earlier revision read the file unconditionally whenever no keychain
+        was usable, to keep a key saved on a keyring-less box visible. That
+        made the plaintext file the default on every headless machine -- the
+        opposite of what this class exists to guarantee -- and it hid the
+        consent question, because the file already looked opted in. The key
+        is not lost: setup asks before the key is typed, and the answer is
+        recorded in the file itself.
+        """
+        self._patch(monkeypatch, tmp_path, keychain=False)
+        (tmp_path / "secrets.yaml").write_text("github_token: ghp-x\n")
+        assert setup_mod._file_secrets_allowed() is False
+        assert setup_mod.get_secret("github_token") is None
+
+    def test_the_consent_marker_in_the_file_is_enough(self, monkeypatch, tmp_path):
+        """One yes at the prompt covers every later read, no env var needed."""
+        self._patch(monkeypatch, tmp_path, keychain=False)
+        (tmp_path / "secrets.yaml").write_text("_allow_file_secrets: true\ngithub_token: ghp-x\n")
+        assert setup_mod._file_secrets_allowed() is True
+        assert setup_mod.get_secret("github_token") == "ghp-x"
+
+    def test_a_keychain_keeps_the_file_off_limits(self, monkeypatch, tmp_path):
+        """With a keychain, an un-opted-in file is still invisible."""
+        self._patch(monkeypatch, tmp_path, keychain=True)
+        (tmp_path / "secrets.yaml").write_text("github_token: ghp-x\n")
+        assert setup_mod._file_secrets_allowed() is False
+        assert setup_mod.get_secret("github_token") is None
 
 
 class TestSecretStorageFailure:
@@ -1364,3 +1402,93 @@ class TestSecretStorageFailure:
         err = capsys.readouterr().err
         assert "Could not store the GitHub token" in err
         assert setup_mod.get_secret("github_token") is None
+
+
+class TestKeychainDiagnosis:
+    """The warning must say *which* piece is missing, not just that one is.
+
+    The reported loop: ``sudo apt install gnome-keyring libsecret-1-0`` and
+    ``pip install keyring`` both ran on Ubuntu and setup still said "no OS
+    keychain available". That sentence is true for three unrelated faults --
+    no keyring package, no libsecret binding, no D-Bus session -- and the fix
+    differs for each, so a person who installed the named packages had no way
+    to tell what was still wrong.
+    """
+
+    def _reset(self, monkeypatch):
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSED", False)
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSIS", "")
+
+    def test_missing_keyring_package_is_named(self, monkeypatch):
+        self._reset(monkeypatch)
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", False)
+        text = setup_mod._keychain_diagnosis()
+        assert "keyring" in text and "not installed" in text
+
+    def test_fail_backend_names_the_libsecret_binding(self, monkeypatch):
+        """The Ubuntu case: keyring imports, backend is keyring.backends.fail."""
+        self._reset(monkeypatch)
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", True)
+
+        class Keyring:
+            pass
+
+        Keyring.__module__ = "keyring.backends.fail"
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: Keyring())
+        monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: False)
+        monkeypatch.setattr(setup_mod.sys, "platform", "linux")
+        text = setup_mod._keychain_diagnosis()
+        assert "libsecret" in text
+        assert "secretstorage" in text
+
+    def test_no_diagnosis_when_a_keychain_works(self, monkeypatch):
+        self._reset(monkeypatch)
+        monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: True)
+        assert setup_mod._keychain_diagnosis() == ""
+
+    def test_the_hint_names_the_secretstorage_package(self):
+        """libsecret-1-0 alone is not enough: the Python binding is separate."""
+        hint = setup_mod._keychain_setup_hint()
+        assert "python3-secretstorage" in hint
+        assert "pip install keyring secretstorage" in hint
+
+    def test_the_hint_starts_the_daemon_under_dbus(self):
+        """A daemon started without a D-Bus session is the SSH failure mode."""
+        hint = setup_mod._keychain_setup_hint()
+        assert "dbus-run-session" in hint
+        assert "gnome-keyring-daemon --unlock" in hint
+
+
+class TestDoctor:
+    """``onit setup --doctor`` answers the question without the wizard."""
+
+    def _no_keychain(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSED", False)
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSIS", "")
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", False)
+        monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: False)
+        monkeypatch.setattr(setup_mod, "_SECRETS_PATH", tmp_path / "secrets.yaml")
+        monkeypatch.delenv("ONIT_ALLOW_FILE_SECRETS", raising=False)
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+
+    def test_reports_failure_and_the_fix(self, monkeypatch, tmp_path, capsys):
+        self._no_keychain(monkeypatch, tmp_path)
+        assert setup_mod.run_doctor() is False
+        out = capsys.readouterr().out
+        assert "No usable keychain" in out
+        assert "dbus-run-session" in out
+        assert "python3-secretstorage" in out
+
+    def test_reports_success_with_a_keychain(self, monkeypatch, tmp_path, capsys):
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", True)
+        monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: True)
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: object())
+        assert setup_mod.run_doctor() is True
+        assert "OK: a keychain backend can store secrets here." in capsys.readouterr().out
+
+    def test_changes_nothing(self, monkeypatch, tmp_path, capsys):
+        self._no_keychain(monkeypatch, tmp_path)
+        setup_mod.run_doctor()
+        capsys.readouterr()
+        assert not (tmp_path / "secrets.yaml").exists()

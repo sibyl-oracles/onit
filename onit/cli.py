@@ -973,6 +973,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     setup_parser.add_argument("--show", action="store_true", help="Display current configuration.")
     setup_parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Diagnose secret storage: which keychain backend is in use, why "
+        "it is unusable if it is, and the exact command that fixes it. "
+        "Changes nothing.",
+    )
+    setup_parser.add_argument(
         "--data-path",
         type=str,
         default=None,
@@ -2596,6 +2603,10 @@ def main():
             if failed:
                 sys.exit(1)
             return
+        if getattr(args, "doctor", False):
+            from .setup import run_doctor
+
+            sys.exit(0 if run_doctor() else 1)
         from .setup import run_setup
 
         run_setup(show_only=args.show)

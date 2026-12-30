@@ -31,6 +31,165 @@ CONFIG_DIR = os.path.expanduser("~/.onit")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.yaml")
 _SECRETS_PATH = os.path.join(CONFIG_DIR, "secrets.yaml")
 
+
+# ── Is there a keychain, or only the keyring package? ────────────────────────
+# ``import keyring`` succeeding says a library is installed, not that anything
+# can be stored. On a stock Ubuntu box with no libsecret/gnome-keyring, keyring
+# still imports and still reports a backend -- keyring.backends.fail.Keyring,
+# whose every operation raises NoKeyringError -- so a check that stops at the
+# import reads as "keychain available" and every later store fails at the
+# prompt, after the key has been typed. The probe below asks the backend
+# itself, which is the only thing that knows.
+_KEYRING_PROBED = False
+_KEYRING_USABLE = False
+
+
+def _keyring_backend():
+    """The keyring backend that would serve this process, or None."""
+    if not KEYRING_AVAILABLE:
+        return None
+    try:
+        return keyring.get_keyring()
+    except Exception:
+        return None
+
+
+def _keyring_usable() -> bool:
+    """True when a keychain backend can actually store a secret.
+
+    A missing keyring package, the fail backend, and a backend whose
+    constructor raises all mean the same thing to a caller: there is nowhere
+    to put a secret. Memoized -- backend detection is not free and does not
+    change during a run.
+    """
+    global _KEYRING_PROBED, _KEYRING_USABLE
+    if _KEYRING_PROBED:
+        return _KEYRING_USABLE
+    backend = _keyring_backend()
+    usable = backend is not None
+    if usable:
+        # The fail backend is keyring's stand-in for "no recommended backend
+        # was available"; it is always viable and always raises.
+        name = type(backend).__name__
+        module = type(backend).__module__
+        if name == "Keyring" and module.endswith("keyring.backends.fail"):
+            usable = False
+        elif module.endswith("keyring.backends.null"):
+            usable = False
+    _KEYRING_PROBED = True
+    _KEYRING_USABLE = usable
+    return usable
+
+
+def keyring_usable() -> bool:
+    """Public form of the probe, for callers that report where secrets live."""
+    return _keyring_usable()
+
+
+# ── Why the keychain is unusable, in words that name the next command ────────
+# "No OS keychain available" is true on every failing Ubuntu box and useless on
+# all of them: the fix differs completely between a missing libsecret, a
+# missing keyring package, and -- the common one over SSH -- a Secret Service
+# that exists but has no unlocked collection in this session. The diagnosis
+# below separates those three, so the message can print the one command that
+# actually applies instead of a list to guess from.
+_KEYCHAIN_DIAGNOSED = False
+_KEYCHAIN_DIAGNOSIS = ""
+
+
+def _keychain_diagnosis() -> str:
+    """One line naming why no keychain can be used here, memoized.
+
+    Returns "" when a keychain *is* usable.
+    """
+    global _KEYCHAIN_DIAGNOSED, _KEYCHAIN_DIAGNOSIS
+    if _KEYCHAIN_DIAGNOSED:
+        return _KEYCHAIN_DIAGNOSIS
+    _KEYCHAIN_DIAGNOSED = True
+    if _keyring_usable():
+        _KEYCHAIN_DIAGNOSIS = ""
+        return ""
+    if not KEYRING_AVAILABLE:
+        _KEYCHAIN_DIAGNOSIS = (
+            "the 'keyring' package is not installed in this Python "
+            "environment (pip install keyring)"
+        )
+        return _KEYCHAIN_DIAGNOSIS
+    backend = _keyring_backend()
+    module = type(backend).__module__ if backend is not None else ""
+    if module.endswith("keyring.backends.fail"):
+        # The fail backend is chosen when no recommended backend imported.
+        # On Linux that is almost always the libsecret python binding, which
+        # is a separate apt package from libsecret itself.
+        if sys.platform.startswith("linux"):
+            _KEYCHAIN_DIAGNOSIS = (
+                "the 'keyring' package is installed but has no backend: the "
+                "libsecret Python binding is missing (apt install "
+                "libsecret-1-0 gnome-keyring python3-secretstorage, then "
+                "pip install secretstorage)"
+            )
+        else:
+            _KEYCHAIN_DIAGNOSIS = "the 'keyring' package is installed but has no usable backend"
+        return _KEYCHAIN_DIAGNOSIS
+    _KEYCHAIN_DIAGNOSIS = (
+        f"the keyring backend {type(backend).__name__ if backend else 'None'} "
+        "cannot store a secret in this session"
+    )
+    return _KEYCHAIN_DIAGNOSIS
+
+
+def _secret_service_reachable() -> bool:
+    """True when a D-Bus session with a Secret Service is reachable.
+
+    Distinguishes "no Secret Service at all" from "one is running but this
+    shell has no D-Bus session to reach it" -- the difference between
+    installing gnome-keyring and simply starting it under dbus-run-session.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return False
+    try:
+        import secretstorage  # noqa: F401
+    except Exception:
+        return False
+    try:
+        return bool(secretstorage.get_all_collections())
+    except Exception:
+        return False
+
+
+def _keychain_setup_hint() -> str:
+    """How to get a real keychain on this machine, as numbered steps.
+
+    The old text said ``pip install keyring``, which is already done on any
+    box that reaches this message -- the package imports, it is the *backend*
+    that is missing. On Ubuntu the backend is libsecret plus a running
+    Secret Service, so the steps name those, then a one-line probe that tells
+    the person whether it worked before they re-run setup.
+    """
+    lines = [
+        "  1. Install the Secret Service backend and the keyring package:",
+        "       sudo apt install gnome-keyring libsecret-1-0 python3-secretstorage",
+        "       pip install keyring secretstorage",
+        "  2. Check it works (prints a keychain backend, not 'fail'):",
+        f'       python -c "import keyring; print(keyring.get_keyring())"',
+        "     and store a test secret:",
+        f"       python -c \"import keyring; keyring.set_password('{SERVICE_NAME}',"
+        " 'probe', 'x'); print('ok')\"",
+        "  3. No desktop session (SSH, container, WSL, CI)? The daemon needs a",
+        "     D-Bus session to talk to. One command starts both and runs setup",
+        "     inside them, so the key lands in the keychain:",
+        '       dbus-run-session -- bash -c \'echo -n "$KEYRING_PASSWORD" |'
+        " gnome-keyring-daemon --unlock --components=secrets && onit setup'",
+        "     (export KEYRING_PASSWORD first, or use --replace with an empty",
+        "     password on a throwaway box.)",
+        "  4. Or skip the keychain and export the key as an environment",
+        "     variable in this shell instead.",
+    ]
+    return "\n".join(lines)
+
+
 # ── Configurable secrets ────────────────────────────────────────────
 # (keyring_key, prompt_label, env_var_name)
 # Split by what the key is for so the wizard can ask for model-serving
@@ -244,6 +403,7 @@ def _file_secrets_allowed() -> bool:
     consent marker written into the file by an earlier explicit yes at the
     setup prompt -- the marker travels with the file, so one consent covers
     every later read without the env var being exported again.
+
     """
     val = os.environ.get(_FILE_SECRETS_ENV)
     if bool(val) and val.strip().lower() in {
@@ -272,12 +432,11 @@ def _file_store_secret(key: str, value: str):
         raise SecretStorageError(
             "No OS keychain available and plaintext file secrets are "
             f"disabled. To store '{key}', either:\n"
-            "  1. Install a keychain backend and the keyring package:\n"
-            "       sudo apt install gnome-keyring libsecret-1-0\n"
-            "       pip install keyring\n"
-            "  2. Set the secret as an environment variable "
+            f"  Why: {_keychain_diagnosis()}.\n"
+            f"{_keychain_setup_hint()}\n"
+            "  5. Set the secret as an environment variable "
             f"({_SECRET_ENV_MAP.get(key, 'see onit docs')}).\n"
-            "  3. Explicitly opt in to plaintext file storage by setting "
+            "  6. Explicitly opt in to plaintext file storage by setting "
             f"{_FILE_SECRETS_ENV}=1, or answer yes when setup offers the "
             "file fallback at the prompt."
         )
@@ -301,7 +460,7 @@ def _file_get_secret(key: str) -> str | None:
 def store_secret(key: str, value: str):
     """Store a secret in the OS keychain, falling back to file storage."""
     keyring_error: Exception | None = None
-    if KEYRING_AVAILABLE:
+    if _keyring_usable():
         try:
             keyring.set_password(SERVICE_NAME, key, value)
             return
@@ -347,9 +506,9 @@ def _try_store_secret(key: str, value: str, label: str) -> bool:
             file=sys.stderr,
         )
         print(
-            "  Otherwise: pick one of the numbered options above and "
-            "re-run setup, or export the key as an environment variable "
-            "in this shell.",
+            "  For a real keychain instead, the steps are the numbered options"
+            " above -- libsecret-1-0 is the C library, python3-secretstorage"
+            " is the binding keyring actually needs.",
             file=sys.stderr,
         )
         return False
@@ -370,7 +529,8 @@ def _ask_plaintext_consent(key: str) -> bool:
     """
     try:
         print(
-            f"  No OS keychain here. Store '{key}' in {_SECRETS_PATH}"
+            f"  No OS keychain here ({_keychain_diagnosis()}).\n"
+            f"  Store '{key}' in {_SECRETS_PATH}"
             " (mode 0600, owner-only, plaintext)?",
             file=sys.stderr,
         )
@@ -422,7 +582,7 @@ def _will_store_secret() -> bool:
     prompts ask for consent first instead of collecting a value they would
     have to throw away.
     """
-    if KEYRING_AVAILABLE:
+    if _keyring_usable():
         return True
     if _file_secrets_allowed():
         return True
@@ -437,7 +597,7 @@ def _read_secret(prompt: str, key: str) -> str:
     and stores the value in the 0600 file, answering no skips the key
     entirely. Everywhere else this is a plain ``getpass`` read.
     """
-    if KEYRING_AVAILABLE or _file_secrets_allowed():
+    if _keyring_usable() or _file_secrets_allowed():
         return getpass.getpass(prompt).strip()
     if not sys.stdin.isatty():
         # No terminal to ask on: read the key as usual and let the store
@@ -475,7 +635,7 @@ def _write_file_secret(key: str, value: str):
 
 def delete_secret(key: str):
     """Remove a secret from the OS keychain and the file fallback."""
-    if KEYRING_AVAILABLE:
+    if _keyring_usable():
         try:
             keyring.delete_password(SERVICE_NAME, key)
         except Exception:
@@ -505,7 +665,7 @@ def get_secret(key: str) -> str | None:
         val = os.environ.get(env_var)
         if val:
             return val
-    if KEYRING_AVAILABLE:
+    if _keyring_usable():
         try:
             val = keyring.get_password(SERVICE_NAME, key)
             if val is not None:
@@ -1692,29 +1852,108 @@ def delete_named_secret(name: str) -> tuple:
     return True, "; ".join(outcomes)
 
 
+def run_doctor() -> bool:
+    """Print where secrets can be stored here and how to fix it. True if keychain.
+
+    Written for the box that keeps failing: it answers "which of the three
+    things is missing" in one command, without starting the wizard, typing a
+    key, or changing anything.
+    """
+    print("\n  OnIt secret storage check")
+    print("  " + "─" * 50)
+    print(f"  Python            {sys.version.split()[0]} ({sys.executable})")
+    print(f"  Platform          {sys.platform}")
+    print(f"  keyring package   {'installed' if KEYRING_AVAILABLE else 'MISSING'}")
+    if KEYRING_AVAILABLE:
+        backend = _keyring_backend()
+        print(f"  keyring backend   {type(backend).__name__ if backend else 'none'}")
+        if backend is not None:
+            print(f"  backend module    {type(backend).__module__}")
+    print(f"  D-Bus session     {os.environ.get('DBUS_SESSION_BUS_ADDRESS') or 'none'}")
+    print(f"  secretstorage     {'importable' if _secretstorage_importable() else 'missing'}")
+    print(f"  Secret Service    {'reachable' if _secret_service_reachable() else 'not reachable'}")
+    print(
+        f"  secrets file      {_SECRETS_PATH} ({'present' if os.path.isfile(_SECRETS_PATH) else 'absent'})"
+    )
+    print()
+
+    if _keyring_usable():
+        print("  OK: a keychain backend can store secrets here.")
+        print(f"  Secrets go to the OS keychain (service: '{SERVICE_NAME}').")
+        return True
+
+    print(f"  No usable keychain: {_keychain_diagnosis()}.")
+    print()
+    if _secret_service_reachable():
+        print("  A Secret Service is reachable, so the fix is the Python side:")
+        print("       pip install secretstorage keyring")
+    elif os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        print("  A D-Bus session exists but no Secret Service answered on it.")
+        print("  Install and start the daemon, then re-check:")
+        print("       sudo apt install gnome-keyring libsecret-1-0 python3-secretstorage")
+        print("       pip install keyring secretstorage")
+        print(
+            "       dbus-run-session -- bash -c 'gnome-keyring-daemon --unlock"
+            " --components=secrets && onit setup --doctor'"
+        )
+    else:
+        print("  No D-Bus session in this shell -- typical over SSH or in a")
+        print("  container. The daemon needs one, so start both and run setup")
+        print("  inside them (the key then lands in the keychain):")
+        print("       sudo apt install gnome-keyring libsecret-1-0 python3-secretstorage")
+        print("       pip install keyring secretstorage")
+        print(
+            '       dbus-run-session -- bash -c \'echo -n "$KEYRING_PASSWORD" |'
+            " gnome-keyring-daemon --unlock --components=secrets && onit setup'"
+        )
+        print("  Export KEYRING_PASSWORD first (a new password is fine -- it")
+        print("  becomes the keyring's unlock password).")
+    print()
+    print("  Full instructions:")
+    print(_keychain_setup_hint())
+    if _file_secrets_allowed():
+        print()
+        print(f"  Meanwhile secrets are stored in {_SECRETS_PATH} (mode 0600).")
+    return False
+
+
+def _secretstorage_importable() -> bool:
+    """True when the libsecret Python binding is installed."""
+    try:
+        import secretstorage  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
 def run_setup(show_only: bool = False):
     """Run the interactive setup wizard."""
     if show_only:
         show_config()
         return
 
-    if not KEYRING_AVAILABLE:
+    if not _keyring_usable():
+        diagnosis = _keychain_diagnosis()
         if _file_secrets_allowed():
             print(
-                "Warning: 'keyring' package not installed. "
-                "Secrets will be stored in plaintext in the config file.",
+                "Warning: no usable OS keychain.\n"
+                f"  Why: {diagnosis}.\n"
+                f"  Secrets are stored in plaintext in {_SECRETS_PATH} "
+                "(mode 0600).\n"
+                "  For a real keychain, see:\n"
+                f"{_keychain_setup_hint()}",
                 file=sys.stderr,
             )
         else:
             print(
-                "Warning: no OS keychain available (keyring package or "
-                "Secret Service).\n"
+                "Warning: no usable OS keychain.\n"
+                f"  Why: {diagnosis}.\n"
                 "  Each API key will be offered the plaintext file fallback "
                 f"({_SECRETS_PATH}, mode 0600) before you type it -- answer y\n"
                 "  to save it there, n to skip that key. To avoid the question "
                 f"entirely, set {_FILE_SECRETS_ENV}=1.\n"
-                "  For a real keychain: sudo apt install gnome-keyring "
-                "libsecret-1-0 && pip install keyring",
+                "  For a real keychain, see:\n"
+                f"{_keychain_setup_hint()}",
                 file=sys.stderr,
             )
 
@@ -1763,11 +2002,18 @@ def run_setup(show_only: bool = False):
     print()
     print("  Setup complete!")
     print(f"  Config saved to {CONFIG_PATH}")
-    if KEYRING_AVAILABLE:
+    if _keyring_usable():
         print(f"  Secrets stored in OS keychain (service: '{SERVICE_NAME}')")
+    elif _file_secrets_allowed():
+        print(f"  Warning: no OS keychain here. Secrets are in {_SECRETS_PATH}")
+        print(f"  (mode 0600, plaintext). Why: {_keychain_diagnosis()}.")
+        print("  For a real keychain, see:")
+        print(_keychain_setup_hint())
     else:
-        print("  Warning: Secrets stored in plaintext in config file.")
-        print("  Install 'keyring' for secure storage: pip install keyring")
+        print("  Warning: no OS keychain here and no plaintext fallback opted in.")
+        print(f"  Why: {_keychain_diagnosis()}.")
+        print("  For a real keychain, see:")
+        print(_keychain_setup_hint())
     print()
     print("  Run 'onit setup --show' to review your configuration.")
     print("  Run 'onit' to start chatting.\n")
