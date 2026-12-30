@@ -337,8 +337,8 @@ def _keychain_short_hint() -> str:
         if _secret_service_present():
             return (
                 "  A Secret Service is running, but its collection is locked --"
-                " that is what\\nthe store failed on. Unlock it and run setup"
-                " inside the same session:\\n" + "\\n".join(_keyring_start_hint())
+                " that is what\nthe store failed on. Unlock it and run setup"
+                " inside the same session:\n" + "\n".join(_keyring_start_hint())
             )
         return (
             "  The Python side is complete -- what is missing is a running Secret"
@@ -2287,14 +2287,20 @@ def _keyring_start_command() -> str:
     daemon to have registered its collection. So setup starts while the
     collection is still being created and keyring finds no backend.
 
-    ``--start`` with ``--replace`` starts the daemon and prints
-    ``GNOME_KEYRING_CONTROL=...``; ``eval`` puts that in this shell's
-    environment, which is what lets the next command find the daemon at all.
-    ``--unlock`` then runs as its own command, so its exit status is real.
+    ``--start`` prints ``GNOME_KEYRING_CONTROL=...``; ``eval`` puts that in
+    this shell's environment, which is what lets the next command find the
+    daemon at all. It is incompatible with ``--replace`` -- the daemon
+    refuses the combination outright -- so ``--replace`` must not appear.
+
+    Quoting: the hint wraps the command in single quotes, so the inner
+    shell must keep ``$KEYRING_PASSWORD`` unquoted. Writing backslash-quote
+    around it ships literal double quotes into the password; the daemon
+    then treats that as a wrong password -- a locked collection that reads
+    as 'no keychain'.
     """
     return (
-        'eval "$(echo -n \\"$KEYRING_PASSWORD\\" | gnome-keyring-daemon'
-        ' --start --unlock --replace --components=secrets)" && onit setup'
+        'eval "$(echo -n "$KEYRING_PASSWORD" | gnome-keyring-daemon'
+        ' --start --unlock --components=secrets)" && onit setup'
     )
 
 

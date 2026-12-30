@@ -1763,7 +1763,15 @@ class TestKeychainProbe:
         cmd = setup_mod._keyring_start_command()
         assert "eval" in cmd
         assert "--start" in cmd
-        assert "--replace" in cmd
+        # --replace is incompatible with --start: the daemon refuses the
+        # combination (seen on the reported box as
+        # "gnome-keyring-daemon: The --replace option is incompatible
+        # with --start").
+        assert "--replace" not in cmd
+        # the hint wraps the command in single quotes; escaped quotes around
+        # $KEYRING_PASSWORD ship literal double quotes as the password
+        assert '\\"$KEYRING_PASSWORD\\"' not in cmd.replace("\\\\", "\\")
+        assert '"$KEYRING_PASSWORD"' in cmd
         assert cmd.index("eval") < cmd.index("onit setup")
 
     def test_the_hint_does_not_use_the_pipe_form(self):
