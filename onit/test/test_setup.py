@@ -1186,6 +1186,10 @@ class TestSecretStorageFailure:
         err = capsys.readouterr().err
         assert "Could not store the GitHub token" in err
         assert "ONIT_ALLOW_FILE_SECRETS" in err
+        # The fast path for a keyring-less box is named before the generic
+        # list, with the exact file it would write.
+        assert "Fastest fix" in err
+        assert str(tmp_path / "secrets.yaml") in err
         assert not (tmp_path / "secrets.yaml").exists()
 
     def test_try_store_returns_true_when_it_stores(self, monkeypatch, tmp_path):
@@ -1211,6 +1215,32 @@ class TestSecretStorageFailure:
         err = capsys.readouterr().err
         assert "Could not store the API key" in err
         assert setup_mod.get_endpoint_key("https://utak.ai/v1") is None
+
+    def test_prompt_names_a_file_fallback_key_already_in_use(self, monkeypatch, tmp_path, capsys):
+        """The hint said 'not set' while a legacy key sat in the 0600 file.
+
+        get_secret never reads the file without the opt-in, so the wizard
+        could not see it -- but the endpoint authenticating with it means
+        the store failure below is the only thing hiding a working key.
+        The note must name the file so re-running with the opt-in finds it.
+        """
+        self._no_keychain(monkeypatch, tmp_path)
+        # get_secret falls through to _file_get_secret only when the opt-in
+        # is on; with it off the file is invisible by design (see
+        # TestFileSecretsOptIn), so the note can only fire for a key the
+        # endpoint is genuinely reading.
+        monkeypatch.setenv("ONIT_ALLOW_FILE_SECRETS", "1")
+        monkeypatch.setattr(
+            setup_mod,
+            "_file_get_secret",
+            lambda key: "sk-legacy" if key == "vllm_api_key" else None,
+        )
+        # A blank key answer keeps whatever is stored; no store is attempted.
+        monkeypatch.setattr(setup_mod.getpass, "getpass", lambda prompt="": "")
+        setup_mod._prompt_endpoint_key("http://localhost:8000/v1", None)
+        out = capsys.readouterr()
+        assert "already authenticating with the 'vllm_api_key' secret" in out.out
+        assert str(tmp_path / "secrets.yaml") in out.out
 
     def test_integrations_prompt_survives_a_failed_store(self, monkeypatch, tmp_path, capsys):
         self._no_keychain(monkeypatch, tmp_path)

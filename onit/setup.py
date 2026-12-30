@@ -321,8 +321,20 @@ def _try_store_secret(key: str, value: str, label: str) -> bool:
         return True
     except SecretStorageError as exc:
         print(f"  Could not store the {label}: {exc}", file=sys.stderr)
+        # One command that actually fixes it on this box, ahead of the
+        # generic list: the failure usually means keyring's backend
+        # detection failed (no keyring daemon, missing plugin), and a
+        # keyring-less environment is exactly where the 0600 file fallback
+        # was designed to be used. Offer it as the fast path, not as an
+        # afterthought -- but still only as an explicit opt-in.
         print(
-            "  Nothing was saved. Fix one of the above and re-run setup, "
+            f"  Fastest fix on a keyring-less box: re-run setup with"
+            f" {_FILE_SECRETS_ENV}=1 to store secrets in {_SECRETS_PATH}"
+            " (mode 0600, owner-only).",
+            file=sys.stderr,
+        )
+        print(
+            "  Otherwise: fix one of the options above and re-run setup, "
             "or export the key as an environment variable in this shell.",
             file=sys.stderr,
         )
@@ -1001,13 +1013,29 @@ def _prompt_endpoint_key(host: str, previous_host: str | None, name: str | None 
                 f"  Note: ${legacy_env} is exported in this shell and takes"
                 " precedence over the stored key."
             )
+        # Same story for the 0600 file fallback: a key sitting in
+        # ~/.onit/secrets.yaml is answering requests even though the hint
+        # above says "not set", and the store failure below may be the only
+        # thing hiding it. get_secret only reads the file with the opt-in
+        # on, so name the opt-in too -- that re-run is what makes the
+        # stored key visible to setup.
+        elif source != "endpoint" and _file_get_secret(source):
+            env_note = (
+                f"  Note: this endpoint is already authenticating with the"
+                f" '{source}' secret in {_SECRETS_PATH}; re-run setup with"
+                f" {_FILE_SECRETS_ENV}=1 to have setup read it too."
+            )
     if name:
         hint += f"  (account '{name}')"
     value = getpass.getpass(f"    API key [{hint}]: ").strip()
+    if env_note:
+        # Say where the key actually lives before asking, not only after a
+        # '-' delete: on a keyring-less box the store below fails, and this
+        # note is the only thing telling the person a working key already
+        # exists somewhere they can point setup at.
+        print(env_note)
     if value == "-":
         delete_endpoint_key(host, name)
-        if env_note:
-            print(env_note)
     elif value:
         if _try_store_secret(endpoint_secret_name(host, name), value, f"API key for {host}"):
             # An Ollama cloud endpoint's key is the same credential web search
