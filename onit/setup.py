@@ -15,6 +15,7 @@ import getpass
 import os
 import re
 import sys
+import sysconfig
 from pathlib import Path
 
 import yaml
@@ -112,7 +113,7 @@ def _keychain_diagnosis() -> str:
     if not KEYRING_AVAILABLE:
         _KEYCHAIN_DIAGNOSIS = (
             "the 'keyring' package is not installed in this Python "
-            "environment (pip install keyring)"
+            "environment (apt install python3-keyring)"
         )
         return _KEYCHAIN_DIAGNOSIS
     backend = _keyring_backend()
@@ -125,8 +126,8 @@ def _keychain_diagnosis() -> str:
             _KEYCHAIN_DIAGNOSIS = (
                 "the 'keyring' package is installed but has no backend: the "
                 "libsecret Python binding is missing (apt install "
-                "libsecret-1-0 gnome-keyring python3-secretstorage, then "
-                "pip install secretstorage)"
+                "libsecret-1-0 gnome-keyring python3-secretstorage "
+                "python3-keyring)"
             )
         else:
             _KEYCHAIN_DIAGNOSIS = "the 'keyring' package is installed but has no usable backend"
@@ -169,9 +170,12 @@ def _keychain_setup_hint() -> str:
     the person whether it worked before they re-run setup.
     """
     lines = [
-        "  1. Install the Secret Service backend and the keyring package:",
-        "       sudo apt install gnome-keyring libsecret-1-0 python3-secretstorage",
-        "       pip install keyring secretstorage",
+        "  1. Install the Secret Service backend and the keyring packages:",
+        "       sudo apt install gnome-keyring libsecret-1-0 \\",
+        "            python3-secretstorage python3-keyring",
+        "     Use apt, not pip: on Ubuntu 23.04+ pip refuses with",
+        "     'externally-managed-environment' (PEP 668), and apt installs into",
+        "     the system Python that /usr/bin/onit runs on.",
         "  2. Check it works (prints a keychain backend, not 'fail'):",
         f'       python -c "import keyring; print(keyring.get_keyring())"',
         "     and store a test secret:",
@@ -508,7 +512,8 @@ def _try_store_secret(key: str, value: str, label: str) -> bool:
         print(
             "  For a real keychain instead, the steps are the numbered options"
             " above -- libsecret-1-0 is the C library, python3-secretstorage"
-            " is the binding keyring actually needs.",
+            " is the binding keyring actually needs. Install both with apt:"
+            " pip refuses on Ubuntu 23.04+ (externally-managed-environment).",
             file=sys.stderr,
         )
         return False
@@ -1872,6 +1877,7 @@ def run_doctor() -> bool:
     print(f"  D-Bus session     {os.environ.get('DBUS_SESSION_BUS_ADDRESS') or 'none'}")
     print(f"  secretstorage     {'importable' if _secretstorage_importable() else 'missing'}")
     print(f"  Secret Service    {'reachable' if _secret_service_reachable() else 'not reachable'}")
+    print(f"  pip usable        {_pip_install_usable()}")
     print(
         f"  secrets file      {_SECRETS_PATH} ({'present' if os.path.isfile(_SECRETS_PATH) else 'absent'})"
     )
@@ -1886,12 +1892,12 @@ def run_doctor() -> bool:
     print()
     if _secret_service_reachable():
         print("  A Secret Service is reachable, so the fix is the Python side:")
-        print("       pip install secretstorage keyring")
+        print("       sudo apt install python3-secretstorage python3-keyring")
     elif os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         print("  A D-Bus session exists but no Secret Service answered on it.")
         print("  Install and start the daemon, then re-check:")
-        print("       sudo apt install gnome-keyring libsecret-1-0 python3-secretstorage")
-        print("       pip install keyring secretstorage")
+        print("       sudo apt install gnome-keyring libsecret-1-0 \\")
+        print("            python3-secretstorage python3-keyring")
         print(
             "       dbus-run-session -- bash -c 'gnome-keyring-daemon --unlock"
             " --components=secrets && onit setup --doctor'"
@@ -1900,8 +1906,8 @@ def run_doctor() -> bool:
         print("  No D-Bus session in this shell -- typical over SSH or in a")
         print("  container. The daemon needs one, so start both and run setup")
         print("  inside them (the key then lands in the keychain):")
-        print("       sudo apt install gnome-keyring libsecret-1-0 python3-secretstorage")
-        print("       pip install keyring secretstorage")
+        print("       sudo apt install gnome-keyring libsecret-1-0 \\")
+        print("            python3-secretstorage python3-keyring")
         print(
             '       dbus-run-session -- bash -c \'echo -n "$KEYRING_PASSWORD" |'
             " gnome-keyring-daemon --unlock --components=secrets && onit setup'"
@@ -1915,6 +1921,30 @@ def run_doctor() -> bool:
         print()
         print(f"  Meanwhile secrets are stored in {_SECRETS_PATH} (mode 0600).")
     return False
+
+
+def _pip_install_usable() -> str:
+    """Whether ``pip install`` can write to this interpreter, as a short word.
+
+    Ubuntu 23.04+ marks the system Python externally managed (PEP 668), so
+    ``pip install keyring secretstorage`` exits with
+    ``error: externally-managed-environment`` and nothing is installed. The
+    advice then has to be apt, which installs into the same interpreter that
+    runs ``onit``. Reported by ``--doctor`` because that failure happens in a
+    different shell from the one printing the hint.
+    """
+    if not sys.platform.startswith("linux"):
+        return "yes"
+    try:
+        stdlib = sysconfig.get_path("stdlib") or ""
+    except Exception:
+        return "unknown"
+    if os.path.exists(os.path.join(stdlib, "EXTERNALLY-MANAGED")):
+        return "NO (externally managed -- use apt)"
+    if not stdlib.startswith("/usr/lib/python3"):
+        # A venv or a user install: pip writes there freely.
+        return "yes"
+    return "yes"
 
 
 def _secretstorage_importable() -> bool:

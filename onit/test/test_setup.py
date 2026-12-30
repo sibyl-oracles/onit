@@ -1450,7 +1450,21 @@ class TestKeychainDiagnosis:
         """libsecret-1-0 alone is not enough: the Python binding is separate."""
         hint = setup_mod._keychain_setup_hint()
         assert "python3-secretstorage" in hint
-        assert "pip install keyring secretstorage" in hint
+        assert "python3-keyring" in hint
+
+    def test_the_hint_installs_with_apt_not_pip(self):
+        """Ubuntu 23.04+ refuses ``pip install`` with externally-managed-environment.
+
+        The reported loop: the hint said ``pip install keyring secretstorage``,
+        that exited with PEP 668 and installed nothing, so the next run failed
+        identically. Every install line in the hint must be apt.
+        """
+        hint = setup_mod._keychain_setup_hint()
+        install_lines = [ln for ln in hint.splitlines() if "install" in ln]
+        assert install_lines
+        for line in install_lines:
+            assert "pip install" not in line, line
+            assert "apt install" in line, line
 
     def test_the_hint_starts_the_daemon_under_dbus(self):
         """A daemon started without a D-Bus session is the SSH failure mode."""
@@ -1492,3 +1506,40 @@ class TestDoctor:
         setup_mod.run_doctor()
         capsys.readouterr()
         assert not (tmp_path / "secrets.yaml").exists()
+
+    def test_reports_whether_pip_can_install_here(self, monkeypatch, tmp_path, capsys):
+        """The doctor must say pip is blocked before anyone tries it again."""
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            setup_mod, "_pip_install_usable", lambda: "NO (externally managed -- use apt)"
+        )
+        setup_mod.run_doctor()
+        out = capsys.readouterr().out
+        assert "pip usable" in out
+        assert "externally managed" in out
+
+
+class TestPipInstallUsable:
+    """PEP 668: on Ubuntu 23.04+ the system Python refuses pip installs."""
+
+    def test_a_venv_interpreter_is_pip_usable(self, monkeypatch):
+        monkeypatch.setattr(setup_mod.sys, "platform", "linux")
+        monkeypatch.setattr(
+            setup_mod.sysconfig, "get_path", lambda name: "/home/rowel/venv/lib/python3.12"
+        )
+        assert setup_mod._pip_install_usable() == "yes"
+
+    def test_an_externally_managed_system_python_is_not(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(setup_mod.sys, "platform", "linux")
+        monkeypatch.setattr(setup_mod.sysconfig, "get_path", lambda name: str(tmp_path))
+        (tmp_path / "EXTERNALLY-MANAGED").write_text("")
+        assert setup_mod._pip_install_usable().startswith("NO")
+
+    def test_a_plain_system_python_is_pip_usable(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(setup_mod.sys, "platform", "linux")
+        monkeypatch.setattr(setup_mod.sysconfig, "get_path", lambda name: str(tmp_path))
+        assert setup_mod._pip_install_usable() == "yes"
+
+    def test_non_linux_is_pip_usable(self, monkeypatch):
+        monkeypatch.setattr(setup_mod.sys, "platform", "darwin")
+        assert setup_mod._pip_install_usable() == "yes"
