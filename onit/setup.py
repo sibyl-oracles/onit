@@ -364,7 +364,11 @@ def _offer_file_fallback(key: str, value: str) -> bool:
     """
     try:
         print(
-            f"  Store '{key}' in {_SECRETS_PATH} (mode 0600, owner-only, plaintext)? [y/N]: ",
+            f"  Store '{key}' in {_SECRETS_PATH} (mode 0600, owner-only, plaintext)?",
+            file=sys.stderr,
+        )
+        print(
+            "  Type y to save it there, or n to leave it unset: ",
             file=sys.stderr,
             end="",
         )
@@ -372,7 +376,12 @@ def _offer_file_fallback(key: str, value: str) -> bool:
     except EOFError:
         return False
     if answer not in {"y", "yes"}:
-        print("  Not stored. The key was not saved anywhere.", file=sys.stderr)
+        print(
+            "  Not stored: you answered no, so the key was not saved anywhere.",
+            "  You can re-run 'onit setup' and answer y to save it.",
+            file=sys.stderr,
+            sep="\n",
+        )
         return False
     _write_file_secret(key, value)
     print(
