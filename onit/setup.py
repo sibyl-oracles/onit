@@ -219,6 +219,15 @@ def _save_config(data: dict):
 _FILE_SECRETS_ENV = "ONIT_ALLOW_FILE_SECRETS"
 
 
+class SecretStorageError(RuntimeError):
+    """No keychain and no opted-in plaintext file: a secret cannot be stored.
+
+    Raised by ``store_secret`` when both stores refuse. Callers that serve
+    a request or run a wizard catch this and report the fix instructions
+    instead of letting it crash the process.
+    """
+
+
 def _file_secrets_allowed() -> bool:
     """True only when plaintext file secrets are explicitly opted in.
 
@@ -243,7 +252,7 @@ def _file_store_secret(key: str, value: str):
     Refuses to create the file unless ONIT_ALLOW_FILE_SECRETS is set.
     """
     if not _file_secrets_allowed():
-        raise RuntimeError(
+        raise SecretStorageError(
             "No OS keychain available and plaintext file secrets are "
             f"disabled. To store '{key}', either:\n"
             "  1. Install a keychain backend and the keyring package:\n"
@@ -290,12 +299,34 @@ def store_secret(key: str, value: str):
             keyring_error = exc
     try:
         _file_store_secret(key, value)
-    except RuntimeError as exc:
+    except SecretStorageError as exc:
         if keyring_error is not None:
-            raise RuntimeError(
+            raise SecretStorageError(
                 f"{exc}\n\n(OS keychain attempt failed: {keyring_error})"
             ) from keyring_error
         raise
+
+
+def _try_store_secret(key: str, value: str, label: str) -> bool:
+    """Store one secret, reporting a storage failure instead of raising.
+
+    A headless box with no keychain backend used to kill the whole wizard
+    mid-prompt: the traceback buried the endpoint the person was adding and
+    lost every answer typed so far. The fix instructions matter more than the
+    crash, so print them, say what was lost, and let the caller continue.
+    Returns True when the secret was stored.
+    """
+    try:
+        store_secret(key, value)
+        return True
+    except SecretStorageError as exc:
+        print(f"  Could not store the {label}: {exc}", file=sys.stderr)
+        print(
+            "  Nothing was saved. Fix one of the above and re-run setup, "
+            "or export the key as an environment variable in this shell.",
+            file=sys.stderr,
+        )
+        return False
 
 
 def delete_secret(key: str):
@@ -517,8 +548,12 @@ def move_endpoint_key(old_host: str, new_host: str, names: tuple = ()) -> None:
             name = ref.split("@", 1)[1]
         value = get_secret(endpoint_secret_name(old_host, name))
         if value:
-            store_endpoint_key(new_host, value, name)
-        delete_endpoint_key(old_host, name)
+            if _try_store_secret(
+                endpoint_secret_name(new_host, name),
+                value,
+                f"API key for {new_host}",
+            ):
+                delete_endpoint_key(old_host, name)
 
 
 def legacy_key_for(host: str) -> tuple[str, str, str, bool]:
@@ -908,8 +943,22 @@ def rename_endpoint_account(host: str, old_name: str | None, new_name: str | Non
         and not get_endpoint_key(host, new_name) == value
         and not get_endpoint_key(host, new_name)
     ):
-        store_endpoint_key(host, value, new_name)
-    delete_endpoint_key(host, old_name)
+        # A rename onto an occupied slot keeps that slot's key and drops the
+        # old label's, so the old key is deleted whether or not the move
+        # stored -- the rename itself must not leave a stranded secret.
+        if _try_store_secret(
+            endpoint_secret_name(host, new_name),
+            value,
+            f"API key for {host} (account '{new_name}')",
+        ):
+            delete_endpoint_key(host, old_name)
+        else:
+            delete_endpoint_key(host, old_name)
+    else:
+        # No move happened (same key, or the target slot is occupied by a
+        # different one): the old label's key is dropped so the rename does
+        # not strand it.
+        delete_endpoint_key(host, old_name)
 
 
 def _prompt_endpoint_key(host: str, previous_host: str | None, name: str | None = None) -> None:
@@ -960,13 +1009,13 @@ def _prompt_endpoint_key(host: str, previous_host: str | None, name: str | None 
         if env_note:
             print(env_note)
     elif value:
-        store_endpoint_key(host, value, name)
-        # An Ollama cloud endpoint's key is the same credential web search
-        # reads, so record that it was entered here: the Integrations
-        # section may then show it rather than ask for it a second time.
-        if is_ollama_cloud_host(host):
-            global _OLLAMA_KEY_ENTERED_THIS_RUN
-            _OLLAMA_KEY_ENTERED_THIS_RUN = True
+        if _try_store_secret(endpoint_secret_name(host, name), value, f"API key for {host}"):
+            # An Ollama cloud endpoint's key is the same credential web search
+            # reads, so record that it was entered here: the Integrations
+            # section may then show it rather than ask for it a second time.
+            if is_ollama_cloud_host(host):
+                global _OLLAMA_KEY_ENTERED_THIS_RUN
+                _OLLAMA_KEY_ENTERED_THIS_RUN = True
 
 
 _OLLAMA_CLOUD_HOSTS = ("https://api.ollama.com", "https://ollama.com", "https://ollama.ai")
@@ -984,8 +1033,8 @@ def migrate_ollama_key() -> None:
     for host in _OLLAMA_CLOUD_HOSTS:
         value = get_secret(endpoint_secret_name(host))
         if value:
-            store_secret(OLLAMA_SECRET_KEY, value)
-            delete_endpoint_key(host)
+            if _try_store_secret(OLLAMA_SECRET_KEY, value, "Ollama API key"):
+                delete_endpoint_key(host)
             return
     for name in _file_secrets_names():
         if not name.startswith(_ENDPOINT_SECRET_PREFIX) or "ollama" not in name:
@@ -993,8 +1042,8 @@ def migrate_ollama_key() -> None:
         host = name[len(_ENDPOINT_SECRET_PREFIX) :]
         value = get_secret(endpoint_secret_name(host))
         if value:
-            store_secret(OLLAMA_SECRET_KEY, value)
-            delete_endpoint_key(host)
+            if _try_store_secret(OLLAMA_SECRET_KEY, value, "Ollama API key"):
+                delete_endpoint_key(host)
             return
 
 
@@ -1024,11 +1073,15 @@ def _prompt_extra_ollama_keys() -> None:
             for n in range(slot + 1, OLLAMA_MAX_KEYS + 1):
                 nxt = get_secret(f"{OLLAMA_EXTRA_SECRET_PREFIX}{n}")
                 if nxt:
-                    store_secret(f"{OLLAMA_EXTRA_SECRET_PREFIX}{n - 1}", nxt)
-                delete_secret(f"{OLLAMA_EXTRA_SECRET_PREFIX}{n}")
+                    if _try_store_secret(
+                        f"{OLLAMA_EXTRA_SECRET_PREFIX}{n - 1}",
+                        nxt,
+                        f"Ollama API key slot {n - 1}",
+                    ):
+                        delete_secret(f"{OLLAMA_EXTRA_SECRET_PREFIX}{n}")
             break
-        store_secret(key, value)
-        slot += 1
+        if _try_store_secret(key, value, f"Ollama API key slot {slot - 1}"):
+            slot += 1
 
 
 def _resolve_host_input(text: str, default: str) -> str | None:
@@ -1392,7 +1445,8 @@ def _prompt_secrets(secrets: list, skip: set = ()) -> None:
                     " (remove it from your shell profile, then open a new terminal)."
                 )
         elif value:
-            store_secret(key, value)
+            if not _try_store_secret(key, value, label):
+                continue
 
 
 def _ollama_skip_set(config: dict) -> set:

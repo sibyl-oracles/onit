@@ -51,6 +51,7 @@ from datetime import datetime, timedelta
 from typing import Literal, Optional
 
 from onit.contract.settings import UISettings
+from onit.setup import SecretStorageError
 from onit.learn import append_rating as _append_rating
 from onit.learn import normalize_rating as _normalize_rating
 from onit.learn import read_session as _read_trajectory
@@ -1890,7 +1891,7 @@ class WebApiUI:
             body = await request.json()
             try:
                 return endpoints_mod.store_key(body.get("host") or "", body.get("key") or "")
-            except (ValueError, OSError) as e:
+            except (ValueError, OSError, SecretStorageError) as e:
                 return JSONResponse({"detail": str(e)}, status_code=400)
 
         @app.delete("/api/endpoints/key")
@@ -1918,7 +1919,7 @@ class WebApiUI:
                 return endpoints_mod.store_integration(
                     body.get("key_name") or "", body.get("key") or ""
                 )
-            except (ValueError, OSError) as e:
+            except (ValueError, OSError, SecretStorageError) as e:
                 return JSONResponse({"detail": str(e)}, status_code=400)
 
         @app.delete("/api/integrations/key")

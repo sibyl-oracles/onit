@@ -1153,3 +1153,70 @@ class TestFileSecretsOptIn:
         for v in ("", "0", "false", "no", "off", "2"):
             monkeypatch.setenv("ONIT_ALLOW_FILE_SECRETS", v)
             assert setup_mod._file_secrets_allowed() is False
+
+
+class TestSecretStorageFailure:
+    """A headless box with no keychain must not kill the wizard.
+
+    The reported crash: keyring's backend detection fails at runtime
+    (``ModuleNotFoundError: No module named 'keyrings'``), store_secret
+    refuses, and the RuntimeError propagated out of the endpoint editor --
+    the whole setup died mid-prompt and every answer typed so far was lost.
+    The fix is a typed error plus a reporting wrapper: the wizard prints the
+    fix instructions and continues.
+    """
+
+    def _no_keychain(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", False)
+        monkeypatch.setattr(setup_mod, "_SECRETS_PATH", tmp_path / "secrets.yaml")
+        monkeypatch.delenv("ONIT_ALLOW_FILE_SECRETS", raising=False)
+
+    def test_store_secret_raises_the_typed_error(self, monkeypatch, tmp_path):
+        self._no_keychain(monkeypatch, tmp_path)
+        with pytest.raises(setup_mod.SecretStorageError):
+            setup_mod.store_secret("github_token", "ghp-x")
+
+    def test_the_error_is_a_runtime_error(self):
+        """Callers that only catch RuntimeError keep working."""
+        assert issubclass(setup_mod.SecretStorageError, RuntimeError)
+
+    def test_try_store_reports_instead_of_raising(self, monkeypatch, tmp_path, capsys):
+        self._no_keychain(monkeypatch, tmp_path)
+        assert setup_mod._try_store_secret("github_token", "ghp-x", "GitHub token") is False
+        err = capsys.readouterr().err
+        assert "Could not store the GitHub token" in err
+        assert "ONIT_ALLOW_FILE_SECRETS" in err
+        assert not (tmp_path / "secrets.yaml").exists()
+
+    def test_try_store_returns_true_when_it_stores(self, monkeypatch, tmp_path):
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.setenv("ONIT_ALLOW_FILE_SECRETS", "1")
+        # get_secret prefers the env var; clear the mapped one so the stored
+        # file value is what comes back.
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        assert setup_mod._try_store_secret("github_token", "ghp-x", "GitHub token") is True
+        assert setup_mod.get_secret("github_token") == "ghp-x"
+
+    def test_endpoint_editor_survives_a_failed_key_store(self, monkeypatch, tmp_path, capsys):
+        """The exact reported flow: add an endpoint, type a key, storage
+        refuses. The endpoint must still be added and the wizard must keep
+        going -- the key is the only thing lost."""
+        self._no_keychain(monkeypatch, tmp_path)
+        cfg: dict = {}
+        # Script order per _prompt_entry: URL, model, name, priority; the
+        # key prompt reads through getpass. One endpoint stays in the plain
+        # serving.host shape, so read that.
+        _drive_editor(cfg, ["https://utak.ai/v1", "m1", "", ""], keys=["sk-secret"])
+        assert cfg["serving"]["host"] == "https://utak.ai/v1"
+        err = capsys.readouterr().err
+        assert "Could not store the API key" in err
+        assert setup_mod.get_endpoint_key("https://utak.ai/v1") is None
+
+    def test_integrations_prompt_survives_a_failed_store(self, monkeypatch, tmp_path, capsys):
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        monkeypatch.setattr(setup_mod.getpass, "getpass", lambda prompt="": "ghp-secret")
+        setup_mod._prompt_secrets([("github_token", "GitHub token", "GITHUB_TOKEN")])
+        err = capsys.readouterr().err
+        assert "Could not store the GitHub token" in err
+        assert setup_mod.get_secret("github_token") is None
