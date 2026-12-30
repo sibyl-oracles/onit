@@ -1543,3 +1543,77 @@ class TestPipInstallUsable:
     def test_non_linux_is_pip_usable(self, monkeypatch):
         monkeypatch.setattr(setup_mod.sys, "platform", "darwin")
         assert setup_mod._pip_install_usable() == "yes"
+
+
+class TestVenvKeychain:
+    """A venv needs pip; apt installs where a venv never looks.
+
+    The failing box: ``/home/rowel/.venv/bin/python``, ``keyring`` installed
+    by pip, ``secretstorage`` absent, so ``keyring.get_keyring()`` returns
+    None. The old hint said ``sudo apt install python3-keyring``, which lands
+    in ``/usr/lib/python3/dist-packages`` -- invisible to that venv -- so the
+    person installs, re-runs, and sees the identical failure.
+    """
+
+    def _venv(self, monkeypatch, *, secretstorage=False):
+        monkeypatch.setattr(setup_mod, "_interpreter_is_venv", lambda: True)
+        monkeypatch.setattr(setup_mod, "_secretstorage_importable", lambda: secretstorage)
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", True)
+        monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: False)
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: None)
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSED", False)
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSIS", "")
+
+    def test_install_line_uses_pip_inside_a_venv(self, monkeypatch):
+        monkeypatch.setattr(setup_mod, "_interpreter_is_venv", lambda: True)
+        assert setup_mod._keychain_install_command() == "pip install secretstorage keyring"
+
+    def test_install_line_uses_apt_on_the_system_python(self, monkeypatch):
+        monkeypatch.setattr(setup_mod, "_interpreter_is_venv", lambda: False)
+        assert "apt install" in setup_mod._keychain_install_command()
+        assert "pip install" not in setup_mod._keychain_install_command()
+
+    def test_diagnosis_names_the_missing_binding_in_a_venv(self, monkeypatch):
+        self._venv(monkeypatch)
+        diagnosis = setup_mod._keychain_diagnosis()
+        assert "secretstorage" in diagnosis
+        assert "virtualenv" in diagnosis
+
+    def test_diagnosis_does_not_blame_a_missing_binding_when_it_is_there(self, monkeypatch):
+        self._venv(monkeypatch, secretstorage=True)
+        assert "secretstorage' is not" not in setup_mod._keychain_diagnosis()
+
+    def test_the_hint_never_tells_a_venv_to_use_apt(self, monkeypatch):
+        self._venv(monkeypatch)
+        hint = setup_mod._keychain_setup_hint()
+        assert "pip install secretstorage keyring" in hint
+        assert "apt install gnome-keyring" not in hint
+
+    def test_the_hint_tells_the_system_python_to_use_apt(self, monkeypatch):
+        self._venv(monkeypatch)
+        monkeypatch.setattr(setup_mod, "_interpreter_is_venv", lambda: False)
+        hint = setup_mod._keychain_setup_hint()
+        assert "apt install gnome-keyring" in hint
+        assert "pip install secretstorage" not in hint
+
+    def test_doctor_reports_the_interpreter_and_where_keyring_came_from(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        self._venv(monkeypatch)
+        monkeypatch.setattr(setup_mod, "_SECRETS_PATH", tmp_path / "secrets.yaml")
+        monkeypatch.setattr(setup_mod, "_keyring_installed_where", lambda: "/v/site-packages (pip)")
+        monkeypatch.delenv("ONIT_ALLOW_FILE_SECRETS", raising=False)
+        setup_mod.run_doctor()
+        out = capsys.readouterr().out
+        assert "interpreter       virtualenv" in out
+        assert "keyring from      /v/site-packages (pip)" in out
+        assert "pip install secretstorage keyring" in out
+
+    def test_doctor_warns_when_the_daemon_binary_is_absent(self, monkeypatch, tmp_path, capsys):
+        self._venv(monkeypatch)
+        monkeypatch.setattr(setup_mod, "_SECRETS_PATH", tmp_path / "secrets.yaml")
+        monkeypatch.setattr(setup_mod, "_gnome_keyring_daemon_present", lambda: False)
+        monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1001/bus")
+        monkeypatch.delenv("ONIT_ALLOW_FILE_SECRETS", raising=False)
+        setup_mod.run_doctor()
+        assert "gnome-keyring-daemon binary is not on PATH" in capsys.readouterr().out
