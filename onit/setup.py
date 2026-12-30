@@ -355,16 +355,23 @@ def _try_store_secret(key: str, value: str, label: str) -> bool:
         return False
 
 
-def _offer_file_fallback(key: str, value: str) -> bool:
-    """Ask to store a secret in ~/.onit/secrets.yaml now; store on yes.
+def _ask_plaintext_consent(key: str) -> bool:
+    """Ask whether one secret may go in the 0600 file; True on an explicit yes.
 
-    Returns True when the secret was stored (consent given), False when the
-    person declined or the answer was unreadable (EOF/ piping), in which case
-    the caller falls back to reporting the re-run options.
+    The question is asked *before* the secret is typed, not after. Asking
+    afterwards put a second, unrelated prompt between the key prompt and the
+    next field, and a bare Enter there -- the reflex answer at every other
+    prompt in this wizard -- silently meant no, so the key was dropped and
+    the run looked like it had failed again. Asked first, the answer is part
+    of the key prompt itself: a yes means the key goes to the file, a no
+    means it is not collected at all and nothing is lost by surprise.
+
+    Reads stdin, so it is only reached on an interactive run.
     """
     try:
         print(
-            f"  Store '{key}' in {_SECRETS_PATH} (mode 0600, owner-only, plaintext)?",
+            f"  No OS keychain here. Store '{key}' in {_SECRETS_PATH}"
+            " (mode 0600, owner-only, plaintext)?",
             file=sys.stderr,
         )
         print(
@@ -375,13 +382,29 @@ def _offer_file_fallback(key: str, value: str) -> bool:
         answer = input().strip().lower()
     except EOFError:
         return False
-    if answer not in {"y", "yes"}:
-        print(
-            "  Not stored: you answered no, so the key was not saved anywhere.",
-            "  You can re-run 'onit setup' and answer y to save it.",
-            file=sys.stderr,
-            sep="\n",
-        )
+    if answer in {"y", "yes"}:
+        return True
+    print(
+        "  Not stored: you answered no, so no key was asked for and none was saved.",
+        "  You can re-run 'onit setup' and answer y to save it.",
+        file=sys.stderr,
+        sep="\n",
+    )
+    return False
+
+
+def _offer_file_fallback(key: str, value: str) -> bool:
+    """Ask to store an already-typed secret in ~/.onit/secrets.yaml; store on yes.
+
+    Returns True when the secret was stored (consent given), False when the
+    person declined or the answer was unreadable (EOF/ piping), in which case
+    the caller falls back to reporting the re-run options.
+
+    The prompts ask for consent first (``_ask_plaintext_consent``), so this
+    is the path for a store that fails after the value is in hand -- a
+    keychain that is present but refuses, say.
+    """
+    if not _ask_plaintext_consent(key):
         return False
     _write_file_secret(key, value)
     print(
@@ -389,6 +412,48 @@ def _offer_file_fallback(key: str, value: str) -> bool:
         file=sys.stderr,
     )
     return True
+
+
+def _will_store_secret() -> bool:
+    """True when a secret typed right now has somewhere to go.
+
+    Either store can take it: the OS keychain, or the 0600 file once it has
+    been opted in (env var or an earlier yes). When neither can, the key
+    prompts ask for consent first instead of collecting a value they would
+    have to throw away.
+    """
+    if KEYRING_AVAILABLE:
+        return True
+    if _file_secrets_allowed():
+        return True
+    return bool(sys.stdin.isatty())
+
+
+def _read_secret(prompt: str, key: str) -> str:
+    """Read one secret, asking about the plaintext file first when it is the only store.
+
+    On a keyring-less box with no opt-in yet, the consent question comes
+    before the key prompt: answering yes makes the key prompt read normally
+    and stores the value in the 0600 file, answering no skips the key
+    entirely. Everywhere else this is a plain ``getpass`` read.
+    """
+    if KEYRING_AVAILABLE or _file_secrets_allowed():
+        return getpass.getpass(prompt).strip()
+    if not sys.stdin.isatty():
+        # No terminal to ask on: read the key as usual and let the store
+        # report that it had nowhere to put it.
+        return getpass.getpass(prompt).strip()
+    if not _ask_plaintext_consent(key):
+        return ""
+    value = getpass.getpass(prompt).strip()
+    if value:
+        _write_file_secret(key, value)
+        print(
+            f"  Stored in {_SECRETS_PATH} (mode 0600). Reads work in later runs"
+            " without the env var.",
+            file=sys.stderr,
+        )
+    return value
 
 
 def _write_file_secret(key: str, value: str):
@@ -1097,7 +1162,7 @@ def _prompt_endpoint_key(host: str, previous_host: str | None, name: str | None 
             )
     if name:
         hint += f"  (account '{name}')"
-    value = getpass.getpass(f"    API key [{hint}]: ").strip()
+    value = _read_secret(f"    API key [{hint}]: ", endpoint_secret_name(host, name)).strip()
     if env_note:
         # Say where the key actually lives before asking, not only after a
         # '-' delete: on a keyring-less box the store below fails, and this
@@ -1160,8 +1225,9 @@ def _prompt_extra_ollama_keys() -> None:
             hint = "••••" + existing[-4:] + " — Enter keep, '-' delete"
         else:
             hint = "Enter to finish"
-        value = getpass.getpass(
-            f"    Additional Ollama API key {slot - 1} (optional, another account) [{hint}]: "
+        value = _read_secret(
+            f"    Additional Ollama API key {slot - 1} (optional, another account) [{hint}]: ",
+            key,
         ).strip()
         if not value:
             break
@@ -1533,7 +1599,7 @@ def _prompt_secrets(secrets: list, skip: set = ()) -> None:
         else:
             hint = "not set"
 
-        value = getpass.getpass(f"  {label} [{hint}]: ").strip()
+        value = _read_secret(f"  {label} [{hint}]: ", key).strip()
         if value == "-":
             delete_secret(key)
             if from_env:
@@ -1642,12 +1708,13 @@ def run_setup(show_only: bool = False):
         else:
             print(
                 "Warning: no OS keychain available (keyring package or "
-                "Secret Service). Secrets cannot be stored and will be "
-                "skipped.\n"
-                "  Fix: sudo apt install gnome-keyring libsecret-1-0 "
-                "&& pip install keyring\n"
-                f"  Or set {_FILE_SECRETS_ENV}=1 to allow the plaintext "
-                "file fallback (not recommended).",
+                "Secret Service).\n"
+                "  Each API key will be offered the plaintext file fallback "
+                f"({_SECRETS_PATH}, mode 0600) before you type it -- answer y\n"
+                "  to save it there, n to skip that key. To avoid the question "
+                f"entirely, set {_FILE_SECRETS_ENV}=1.\n"
+                "  For a real keychain: sudo apt install gnome-keyring "
+                "libsecret-1-0 && pip install keyring",
                 file=sys.stderr,
             )
 

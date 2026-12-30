@@ -1177,6 +1177,75 @@ class TestSecretStorageFailure:
         """Callers that only catch RuntimeError keep working."""
         assert issubclass(setup_mod.SecretStorageError, RuntimeError)
 
+    def test_consent_is_asked_before_the_key_is_typed(self, monkeypatch, tmp_path, capsys):
+        """The reported flow: a key typed on a keyring-less Ubuntu box.
+
+        The offer used to come *after* the key prompt, so a bare Enter at
+        it -- the reflex answer at every other prompt here -- meant no, and
+        the key was dropped with the run looking broken. Consent now comes
+        first: y stores the key typed next, and the key prompt is reached.
+        """
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.setattr(setup_mod.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+        monkeypatch.setattr(setup_mod.getpass, "getpass", lambda prompt="": "sk-typed")
+        value = setup_mod._read_secret("    API key [not set]: ", "endpoint_key:https://utak.ai/v1")
+        assert value == "sk-typed"
+        assert setup_mod.get_endpoint_key("https://utak.ai/v1") == "sk-typed"
+        err = capsys.readouterr().err
+        assert "Store 'endpoint_key:https://utak.ai/v1'" in err
+        assert "Stored in" in err
+
+    def test_a_no_at_the_consent_prompt_never_asks_for_the_key(self, monkeypatch, tmp_path, capsys):
+        """Declining skips the key prompt, so nothing typed is thrown away."""
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.setattr(setup_mod.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda prompt="": "")
+        asked = []
+        monkeypatch.setattr(
+            setup_mod.getpass, "getpass", lambda prompt="": asked.append(prompt) or "sk-typed"
+        )
+        assert setup_mod._read_secret("    API key [not set]: ", "github_token") == ""
+        assert asked == []
+        assert not (tmp_path / "secrets.yaml").exists()
+        assert "no key was asked for" in capsys.readouterr().err
+
+    def test_the_endpoint_editor_stores_the_key_on_a_yes(self, monkeypatch, tmp_path):
+        """End to end through the editor: e 1, y, key -- the key is saved."""
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.setattr(setup_mod.sys.stdin, "isatty", lambda: True)
+        cfg: dict = {}
+        # Script order: URL, then the consent question (asked before the key
+        # prompt), then model, name, priority.
+        _drive_editor(cfg, ["https://utak.ai/v1", "y", "m1", "", ""], keys=["sk-secret"])
+        assert cfg["serving"]["host"] == "https://utak.ai/v1"
+        assert setup_mod.get_endpoint_key("https://utak.ai/v1") == "sk-secret"
+
+    def test_the_integrations_prompt_stores_the_key_on_a_yes(self, monkeypatch, tmp_path):
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.setattr(setup_mod.sys.stdin, "isatty", lambda: True)
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+        monkeypatch.setattr(setup_mod.getpass, "getpass", lambda prompt="": "ghp-secret")
+        setup_mod._prompt_secrets([("github_token", "GitHub token", "GITHUB_TOKEN")])
+        assert setup_mod.get_secret("github_token") == "ghp-secret"
+
+    def test_an_opted_in_file_needs_no_question(self, monkeypatch, tmp_path, capsys):
+        """With the opt-in on, the key prompt is a plain read -- no offer."""
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.setenv("ONIT_ALLOW_FILE_SECRETS", "1")
+        monkeypatch.setattr(setup_mod.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(
+            "builtins.input", lambda prompt="": pytest.fail("consent must not be asked")
+        )
+        monkeypatch.setattr(setup_mod.getpass, "getpass", lambda prompt="": "ghp-x")
+        assert setup_mod._read_secret("  GitHub token [not set]: ", "github_token") == "ghp-x"
+        # The read itself writes nothing -- the caller's store does, and with
+        # the opt-in on that store is the file. get_secret checks the mapped
+        # env var first, so read the file directly.
+        setup_mod.store_secret("github_token", "ghp-x")
+        assert setup_mod._file_get_secret("github_token") == "ghp-x"
+
     def test_try_store_offers_the_file_fallback_and_stores_on_yes(
         self, monkeypatch, tmp_path, capsys
     ):
