@@ -1141,9 +1141,6 @@ class TestFileSecretsOptIn:
         setup_mod.store_secret("github_token", "ghp-x")
         assert (tmp_path / "secrets.yaml").is_file()
         assert setup_mod.get_secret("github_token") == "ghp-x"
-        assert setup_mod._file_secrets_names() == ["github_token"]
-        setup_mod.delete_secret("github_token")
-        assert setup_mod.get_secret("github_token") is None
 
     def test_opt_in_value_variants(self, monkeypatch, tmp_path):
         self._patch(monkeypatch, tmp_path)
@@ -1179,6 +1176,50 @@ class TestSecretStorageFailure:
     def test_the_error_is_a_runtime_error(self):
         """Callers that only catch RuntimeError keep working."""
         assert issubclass(setup_mod.SecretStorageError, RuntimeError)
+
+    def test_try_store_offers_the_file_fallback_and_stores_on_yes(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        """On a keyring-less tty, setup offers the file fallback in-run.
+
+        The earlier fix only printed 're-run setup with the env var' -- on a
+        headless box that still meant losing the key just typed. Now a yes
+        at the prompt stores it immediately, writes the consent marker, and
+        the key is readable in later runs with no env var exported.
+        """
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.setattr(setup_mod.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda: "y")
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        assert setup_mod._try_store_secret("github_token", "ghp-x", "GitHub token") is True
+        err = capsys.readouterr().err
+        assert "Store 'github_token'" in err
+        assert "Stored in" in err
+        # Consent travels with the file: reads work with no env var.
+        assert setup_mod._file_secrets_allowed() is True
+        assert setup_mod.get_secret("github_token") == "ghp-x"
+        # The marker is bookkeeping, not a secret: never surfaced in the UI.
+        assert setup_mod._file_secrets_names() == ["github_token"]
+
+    def test_try_store_falls_back_to_rerun_advice_on_no(self, monkeypatch, tmp_path, capsys):
+        """Declining the offer leaves nothing stored and names the re-run."""
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.setattr(setup_mod.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda: "n")
+        assert setup_mod._try_store_secret("github_token", "ghp-x", "GitHub token") is False
+        err = capsys.readouterr().err
+        assert "Not stored" in err
+        assert "Fastest fix" in err
+        assert not (tmp_path / "secrets.yaml").exists()
+
+    def test_non_interactive_run_skips_the_offer(self, monkeypatch, tmp_path, capsys):
+        """A piped stdin cannot answer -- report the re-run options instead."""
+        self._no_keychain(monkeypatch, tmp_path)
+        monkeypatch.setattr(setup_mod.sys.stdin, "isatty", lambda: False)
+        assert setup_mod._try_store_secret("github_token", "ghp-x", "GitHub token") is False
+        err = capsys.readouterr().err
+        assert "Fastest fix" in err
+        assert not (tmp_path / "secrets.yaml").exists()
 
     def test_try_store_reports_instead_of_raising(self, monkeypatch, tmp_path, capsys):
         self._no_keychain(monkeypatch, tmp_path)

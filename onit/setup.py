@@ -228,22 +228,39 @@ class SecretStorageError(RuntimeError):
     """
 
 
+# Opt-in recorded inside secrets.yaml itself. Once a person has explicitly
+# consented to the plaintext fallback (see _offer_file_fallback), the file is
+# self-authorizing: reads work in later sessions without re-exporting the
+# env var, because the consent travels with the file it authorizes.
+_FILE_SECRETS_MARKER = "_allow_file_secrets"
+
+
 def _file_secrets_allowed() -> bool:
-    """True only when plaintext file secrets are explicitly opted in.
+    """True when plaintext file secrets are explicitly opted in.
 
     ~/.onit/secrets.yaml is a plaintext fallback that exists for environments
     with no OS keychain (e.g. headless servers without gnome-keyring). It is
-    off by default: without this env var set, secrets go to the OS keychain
-    (Secret Service on Linux, Keychain on macOS) or environment variables --
-    never to a readable file.
+    off by default: opt-in is the ONIT_ALLOW_FILE_SECRETS env var, or a
+    consent marker written into the file by an earlier explicit yes at the
+    setup prompt -- the marker travels with the file, so one consent covers
+    every later read without the env var being exported again.
     """
     val = os.environ.get(_FILE_SECRETS_ENV)
-    return bool(val) and val.strip().lower() in {
+    if bool(val) and val.strip().lower() in {
         "1",
         "true",
         "yes",
         "on",
-    }
+    }:
+        return True
+    if os.path.isfile(_SECRETS_PATH):
+        try:
+            with open(_SECRETS_PATH, "r") as f:
+                data = yaml.safe_load(f) or {}
+        except (OSError, yaml.YAMLError):
+            return False
+        return bool(data.get(_FILE_SECRETS_MARKER))
+    return False
 
 
 def _file_store_secret(key: str, value: str):
@@ -261,17 +278,10 @@ def _file_store_secret(key: str, value: str):
             "  2. Set the secret as an environment variable "
             f"({_SECRET_ENV_MAP.get(key, 'see onit docs')}).\n"
             "  3. Explicitly opt in to plaintext file storage by setting "
-            f"{_FILE_SECRETS_ENV}=1 (not recommended)."
+            f"{_FILE_SECRETS_ENV}=1, or answer yes when setup offers the "
+            "file fallback at the prompt."
         )
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-    data = {}
-    if os.path.isfile(_SECRETS_PATH):
-        with open(_SECRETS_PATH, "r") as f:
-            data = yaml.safe_load(f) or {}
-    data[key] = value
-    with open(_SECRETS_PATH, "w") as f:
-        yaml.dump(data, f, default_flow_style=False, sort_keys=False)
-    os.chmod(_SECRETS_PATH, 0o600)
+    _write_file_secret(key, value)
 
 
 def _file_get_secret(key: str) -> str | None:
@@ -321,12 +331,15 @@ def _try_store_secret(key: str, value: str, label: str) -> bool:
         return True
     except SecretStorageError as exc:
         print(f"  Could not store the {label}: {exc}", file=sys.stderr)
-        # One command that actually fixes it on this box, ahead of the
-        # generic list: the failure usually means keyring's backend
-        # detection failed (no keyring daemon, missing plugin), and a
-        # keyring-less environment is exactly where the 0600 file fallback
-        # was designed to be used. Offer it as the fast path, not as an
-        # afterthought -- but still only as an explicit opt-in.
+        # A keyring-less environment is exactly where the 0600 file fallback
+        # was designed to be used, so offer it right here instead of sending
+        # the person away to re-run setup with an env var. Consent must be
+        # explicit: an interactive yes here, or the env var in non-interactive
+        # runs. On a yes, write the consent marker plus the secret in one go
+        # -- the marker travels with the file, so this one answer also makes
+        # every later read work without the env var being exported again.
+        if sys.stdin.isatty() and _offer_file_fallback(key, value):
+            return True
         print(
             f"  Fastest fix on a keyring-less box: re-run setup with"
             f" {_FILE_SECRETS_ENV}=1 to store secrets in {_SECRETS_PATH}"
@@ -340,6 +353,50 @@ def _try_store_secret(key: str, value: str, label: str) -> bool:
             file=sys.stderr,
         )
         return False
+
+
+def _offer_file_fallback(key: str, value: str) -> bool:
+    """Ask to store a secret in ~/.onit/secrets.yaml now; store on yes.
+
+    Returns True when the secret was stored (consent given), False when the
+    person declined or the answer was unreadable (EOF/ piping), in which case
+    the caller falls back to reporting the re-run options.
+    """
+    try:
+        print(
+            f"  Store '{key}' in {_SECRETS_PATH} (mode 0600, owner-only, plaintext)? [y/N]: ",
+            file=sys.stderr,
+            end="",
+        )
+        answer = input().strip().lower()
+    except EOFError:
+        return False
+    if answer not in {"y", "yes"}:
+        print("  Not stored. The key was not saved anywhere.", file=sys.stderr)
+        return False
+    _write_file_secret(key, value)
+    print(
+        f"  Stored in {_SECRETS_PATH} (mode 0600). Reads work in later runs without the env var.",
+        file=sys.stderr,
+    )
+    return True
+
+
+def _write_file_secret(key: str, value: str):
+    """Persist one secret to secrets.yaml, recording consent on first write."""
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    data = {}
+    if os.path.isfile(_SECRETS_PATH):
+        try:
+            with open(_SECRETS_PATH, "r") as f:
+                data = yaml.safe_load(f) or {}
+        except (OSError, yaml.YAMLError):
+            data = {}
+    data[_FILE_SECRETS_MARKER] = True
+    data[key] = value
+    with open(_SECRETS_PATH, "w") as f:
+        yaml.dump(data, f, default_flow_style=False, sort_keys=False)
+    os.chmod(_SECRETS_PATH, 0o600)
 
 
 def delete_secret(key: str):
@@ -855,7 +912,10 @@ def _file_secrets_names() -> list[str]:
         if os.path.isfile(_SECRETS_PATH):
             with open(_SECRETS_PATH, "r") as f:
                 data = yaml.safe_load(f) or {}
-            return list(data) if isinstance(data, dict) else []
+            if not isinstance(data, dict):
+                return []
+            # The consent marker is bookkeeping, not a secret.
+            return [k for k in data if k != _FILE_SECRETS_MARKER]
     except Exception:
         pass
     return []
