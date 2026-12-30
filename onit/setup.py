@@ -44,6 +44,7 @@ _SECRETS_PATH = os.path.join(CONFIG_DIR, "secrets.yaml")
 # itself, which is the only thing that knows.
 _KEYRING_PROBED = False
 _KEYRING_USABLE = False
+_KEYRING_PROBE_REASON = ""
 
 
 def _keyring_backend():
@@ -102,7 +103,7 @@ def _keyring_usable() -> bool:
     to put a secret. Memoized -- backend detection is not free and does not
     change during a run.
     """
-    global _KEYRING_PROBED, _KEYRING_USABLE
+    global _KEYRING_PROBED, _KEYRING_USABLE, _KEYRING_PROBE_REASON
     if _KEYRING_PROBED:
         return _KEYRING_USABLE
     backend = _keyring_backend()
@@ -116,6 +117,11 @@ def _keyring_usable() -> bool:
             usable = False
         elif module.endswith("keyring.backends.null"):
             usable = False
+    if usable:
+        # A backend that exists is not a backend that works: the Secret
+        # Service backend builds happily with no daemon listening and raises
+        # on the first store. Only a round trip settles it.
+        usable, _KEYRING_PROBE_REASON = _keychain_probe()
     _KEYRING_PROBED = True
     _KEYRING_USABLE = usable
     return usable
@@ -142,10 +148,11 @@ def _keychain_diagnosis() -> str:
 
     Returns "" when a keychain *is* usable.
     """
-    global _KEYCHAIN_DIAGNOSED, _KEYCHAIN_DIAGNOSIS
+    global _KEYCHAIN_DIAGNOSED, _KEYCHAIN_DIAGNOSIS, _KEYRING_PROBE_REASON
     if _KEYCHAIN_DIAGNOSED:
         return _KEYCHAIN_DIAGNOSIS
     _KEYCHAIN_DIAGNOSED = True
+    _KEYRING_PROBE_REASON = ""
     if _keyring_usable():
         _KEYCHAIN_DIAGNOSIS = ""
         return ""
@@ -157,6 +164,12 @@ def _keychain_diagnosis() -> str:
         return _KEYCHAIN_DIAGNOSIS
     backend = _keyring_backend()
     module = type(backend).__module__ if backend is not None else ""
+    if _KEYRING_PROBE_REASON:
+        # The probe is the authority: it tried to store a secret and says why
+        # that failed. Everything below is a guess about a backend that never
+        # got that far.
+        _KEYCHAIN_DIAGNOSIS = _KEYRING_PROBE_REASON
+        return _KEYCHAIN_DIAGNOSIS
     if backend is None or module.endswith("keyring.backends.fail"):
         # ``keyring.get_keyring()`` returns None when no backend imported at
         # all -- the state a venv reaches after ``pip install keyring`` with
@@ -258,10 +271,10 @@ def _keychain_setup_hint() -> str:
         "  3. No desktop session (SSH, container, WSL, CI)? The daemon needs a",
         "     D-Bus session to talk to. One command starts both and runs setup",
         "     inside them, so the key lands in the keychain:",
-        '       dbus-run-session -- bash -c \'echo -n "$KEYRING_PASSWORD" |'
-        " gnome-keyring-daemon --unlock --components=secrets && onit setup'",
-        "     (export KEYRING_PASSWORD first, or use --replace with an empty",
-        "     password on a throwaway box.)",
+        *_keyring_start_hint(),
+        "     If it still says no keychain, run the probe by hand -- it prints",
+        "     the exact error the keychain gave:",
+        "       onit setup --doctor",
         "  4. Or skip the keychain and export the key as an environment",
         "     variable in this shell instead.",
     ]
@@ -1958,9 +1971,16 @@ def run_doctor() -> bool:
     print(
         f"  secrets file      {_SECRETS_PATH} ({'present' if os.path.isfile(_SECRETS_PATH) else 'absent'})"
     )
+    usable = _keyring_usable()
+    if KEYRING_AVAILABLE:
+        print(
+            "  store + read back "
+            f"{'OK' if usable else 'FAILED'}"
+            + ("" if usable else f" -- {_KEYRING_PROBE_REASON or 'no backend'}")
+        )
     print()
 
-    if _keyring_usable():
+    if usable:
         print("  OK: a keychain backend can store secrets here.")
         print(f"  Secrets go to the OS keychain (service: '{SERVICE_NAME}').")
         return True
@@ -1980,23 +2000,18 @@ def run_doctor() -> bool:
             print("  The Python side is also incomplete:")
             print(f"       {_keychain_install_command()}")
         print("  Then start the daemon in a session and re-check:")
-        print(
-            "       dbus-run-session -- bash -c 'gnome-keyring-daemon --unlock"
-            " --components=secrets && onit setup --doctor'"
-        )
-        print("  (export KEYRING_PASSWORD first, or add --replace for an")
-        print("  empty password on a throwaway box.)")
+        for line in _keyring_start_hint()[:-2]:
+            print(line)
+        print("  (that form is not the obvious one on purpose: --unlock alone")
+        print("  leaves the daemon's environment unset and setup runs before")
+        print("  the collection exists, which reads as 'no keychain'.)")
     else:
         print("  No D-Bus session in this shell -- typical over SSH or in a")
         print("  container. The daemon needs one, so start both and run setup")
         print("  inside them (the key then lands in the keychain):")
         print(f"       {_keychain_install_command()}")
-        print(
-            '       dbus-run-session -- bash -c \'echo -n "$KEYRING_PASSWORD" |'
-            " gnome-keyring-daemon --unlock --components=secrets && onit setup'"
-        )
-        print("  Export KEYRING_PASSWORD first (a new password is fine -- it")
-        print("  becomes the keyring's unlock password).")
+        for line in _keyring_start_hint():
+            print(line)
     print()
     print("  Full instructions:")
     print(_keychain_setup_hint())
@@ -2063,6 +2078,38 @@ def _interpreter_is_venv() -> bool:
     return sys.prefix != getattr(sys, "base_prefix", sys.prefix)
 
 
+def _keyring_start_command() -> str:
+    """One line that starts a Secret Service and runs setup inside it.
+
+    The obvious form -- ``echo -n "$KEYRING_PASSWORD" | gnome-keyring-daemon
+    --unlock --components=secrets && onit setup`` -- does not work, and fails
+    in a way that reads like a missing package. ``--unlock`` reads the
+    password from stdin, but the daemon also *writes* its environment to
+    stdout, and the ``&&`` only waits for the pipe to close, not for the
+    daemon to have registered its collection. So setup starts while the
+    collection is still being created and keyring finds no backend.
+
+    ``--start`` with ``--replace`` starts the daemon and prints
+    ``GNOME_KEYRING_CONTROL=...``; ``eval`` puts that in this shell's
+    environment, which is what lets the next command find the daemon at all.
+    ``--unlock`` then runs as its own command, so its exit status is real.
+    """
+    return (
+        'eval "$(echo -n \\"$KEYRING_PASSWORD\\" | gnome-keyring-daemon'
+        ' --start --unlock --replace --components=secrets)" && onit setup'
+    )
+
+
+def _keyring_start_hint() -> list:
+    """The start command plus the two lines that make it work, as text."""
+    return [
+        "       export KEYRING_PASSWORD='pick-a-password'",
+        f"       dbus-run-session -- bash -c '{_keyring_start_command()}'",
+        "     (KEYRING_PASSWORD becomes the keyring's unlock password; on a",
+        "     throwaway box any value is fine.)",
+    ]
+
+
 def _keychain_install_command() -> str:
     """The one install line that works for *this* interpreter.
 
@@ -2097,6 +2144,66 @@ def _secretstorage_importable() -> bool:
     except Exception:
         return False
     return True
+
+
+_PROBE_KEY = "onit:keychain-probe"
+
+
+def _keychain_probe() -> tuple:
+    """Store a throwaway secret and read it back. (ok, reason).
+
+    Every cheaper check lies somewhere. ``keyring.get_keyring()`` returns None
+    before discovery has run; the Secret Service backend constructs fine with
+    no daemon listening and raises only on first use; ``secretstorage``
+    imports without a D-Bus session. The only question that matters is whether
+    a secret can go in and come back out, so this asks exactly that, then
+    deletes the probe.
+
+    The probe is written under its own service name, never ``SERVICE_NAME``,
+    so a half-working keychain cannot leave a stray entry where a real
+    credential is expected.
+    """
+    if not KEYRING_AVAILABLE:
+        return False, "the 'keyring' package is not installed"
+    try:
+        import keyring
+    except Exception as exc:  # pragma: no cover - import already checked
+        return False, f"keyring does not import ({exc})"
+    try:
+        keyring.set_password(_PROBE_KEY, "probe", "x")
+    except Exception as exc:
+        return False, _describe_keyring_error(exc)
+    try:
+        got = keyring.get_password(_PROBE_KEY, "probe")
+    except Exception as exc:
+        return False, _describe_keyring_error(exc)
+    finally:
+        try:
+            keyring.delete_password(_PROBE_KEY, "probe")
+        except Exception:
+            pass
+    if got != "x":
+        return False, "the keychain accepted a secret but did not return it"
+    return True, ""
+
+
+def _describe_keyring_error(exc: Exception) -> str:
+    """One line naming what the keychain refused to do, in plain words."""
+    text = str(exc) or type(exc).__name__
+    lowered = text.lower()
+    if "dbus" in lowered or "session bus" in lowered:
+        return (
+            "no D-Bus session for the Secret Service to answer on "
+            "(start the daemon with dbus-run-session, see below)"
+        )
+    if "no such secret collection" in lowered or "collection" in lowered:
+        return (
+            "the Secret Service is running but has no unlocked collection "
+            "(unlock it, or start the daemon with --unlock)"
+        )
+    if "prompt was dismissed" in lowered or "prompt" in lowered:
+        return "the keychain unlock prompt was dismissed"
+    return text
 
 
 def run_setup(show_only: bool = False):

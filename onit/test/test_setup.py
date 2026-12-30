@@ -1471,7 +1471,131 @@ class TestKeychainDiagnosis:
         """A daemon started without a D-Bus session is the SSH failure mode."""
         hint = setup_mod._keychain_setup_hint()
         assert "dbus-run-session" in hint
-        assert "gnome-keyring-daemon --unlock" in hint
+        assert "gnome-keyring-daemon --start --unlock" in hint
+
+
+class TestKeychainProbe:
+    """A backend that exists is not a backend that works.
+
+    The reported box: keyring and secretstorage both installed, a D-Bus
+    session present, ``dbus-run-session -- bash -c 'echo -n "$KEYRING_PASSWORD"
+    | gnome-keyring-daemon --unlock --components=secrets && onit setup'`` run
+    -- and setup still said "the keyring backend None cannot store a secret".
+    Two faults, both here: the probe trusted ``get_keyring()`` instead of
+    storing a secret, and the start command never exported the daemon's
+    environment, so the daemon it started was not the one setup talked to.
+    """
+
+    def _reset(self, monkeypatch):
+        monkeypatch.setattr(setup_mod, "_KEYRING_PROBED", False)
+        monkeypatch.setattr(setup_mod, "_KEYRING_USABLE", False)
+        monkeypatch.setattr(setup_mod, "_KEYRING_PROBE_REASON", "")
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSED", False)
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSIS", "")
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", True)
+
+    def test_a_round_trip_that_works_is_usable(self, monkeypatch):
+        self._reset(monkeypatch)
+        store = {}
+
+        class FakeKeyring:
+            def set_password(self, service, user, value):
+                store[(service, user)] = value
+
+            def get_password(self, service, user):
+                return store.get((service, user))
+
+            def delete_password(self, service, user):
+                store.pop((service, user), None)
+
+        monkeypatch.setitem(sys.modules, "keyring", FakeKeyring())
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: object())
+        assert setup_mod._keyring_usable() is True
+        assert store == {}, "the probe must delete what it wrote"
+
+    def test_the_probe_never_writes_under_the_real_service_name(self, monkeypatch):
+        """A half-working keychain must not gain a stray 'probe' credential."""
+        self._reset(monkeypatch)
+        seen = []
+
+        class FakeKeyring:
+            def set_password(self, service, user, value):
+                seen.append(service)
+
+            def get_password(self, service, user):
+                return "x"
+
+            def delete_password(self, service, user):
+                pass
+
+        monkeypatch.setitem(sys.modules, "keyring", FakeKeyring())
+        setup_mod._keychain_probe()
+        assert seen and all(s != setup_mod.SERVICE_NAME for s in seen)
+
+    def test_a_store_that_raises_is_not_usable(self, monkeypatch):
+        """The Secret Service backend builds fine with no daemon and raises here."""
+        self._reset(monkeypatch)
+
+        class FakeKeyring:
+            def set_password(self, service, user, value):
+                raise RuntimeError("Failed to open DBus session")
+
+            def get_password(self, service, user):
+                return None
+
+            def delete_password(self, service, user):
+                pass
+
+        monkeypatch.setitem(sys.modules, "keyring", FakeKeyring())
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: object())
+        assert setup_mod._keyring_usable() is False
+        assert "D-Bus" in setup_mod._KEYRING_PROBE_REASON
+
+    def test_the_diagnosis_quotes_the_probe_not_a_guess(self, monkeypatch):
+        self._reset(monkeypatch)
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: object())
+        monkeypatch.setattr(
+            setup_mod,
+            "_keychain_probe",
+            lambda: (False, "the Secret Service is running but has no unlocked collection"),
+        )
+        text = setup_mod._keychain_diagnosis()
+        assert "unlocked collection" in text
+
+    def test_a_secret_that_does_not_come_back_is_not_usable(self, monkeypatch):
+        self._reset(monkeypatch)
+
+        class FakeKeyring:
+            def set_password(self, service, user, value):
+                pass
+
+            def get_password(self, service, user):
+                return None
+
+            def delete_password(self, service, user):
+                pass
+
+        monkeypatch.setitem(sys.modules, "keyring", FakeKeyring())
+        ok, reason = setup_mod._keychain_probe()
+        assert ok is False
+        assert "did not return it" in reason
+
+    def test_the_start_command_exports_the_daemon_environment(self):
+        """``echo | daemon && onit`` leaves GNOME_KEYRING_CONTROL unset.
+
+        Without the eval, setup talks to a daemon that is not there and
+        reports no backend -- the failure that looked like a missing package.
+        """
+        cmd = setup_mod._keyring_start_command()
+        assert "eval" in cmd
+        assert "--start" in cmd
+        assert "--replace" in cmd
+        assert cmd.index("eval") < cmd.index("onit setup")
+
+    def test_the_hint_does_not_use_the_pipe_form(self):
+        hint = setup_mod._keychain_setup_hint()
+        assert "gnome-keyring-daemon --unlock --components=secrets && onit setup" not in hint
+        assert "eval" in hint
 
 
 class TestDoctor:
