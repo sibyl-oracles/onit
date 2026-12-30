@@ -236,6 +236,37 @@ def _secret_service_reachable() -> bool:
         return False
 
 
+def _secret_service_present() -> bool:
+    """True when a Secret Service answers on the session bus, locked or not.
+
+    ``_secret_service_reachable`` answers "can a secret be stored *now*":
+    it counts only collections an unlocked read can see. This answers the
+    weaker question "is the daemon running at all" -- which is the one the
+    doctor needs, because the reported box had a live daemon, a store that
+    failed on the locked collection, and a doctor body that said no service
+    had answered: three rows disagreeing about the same daemon. A locked
+    collection is fixed with --unlock, not by starting another daemon, so
+    the two states must not share a message.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return False
+    try:
+        import secretstorage  # noqa: F401
+        import secretstorage.exceptions  # noqa: F401
+    except Exception:
+        return False
+    try:
+        connection = secretstorage.dbus_init()
+        secretstorage.get_all_collections(connection)
+        # An empty list is an answer: the daemon is up, its collection is
+        # simply missing or locked. Only an exception means nobody answered.
+        return True
+    except Exception:
+        return False
+
+
 def _keychain_setup_hint() -> str:
     """How to get a real keychain on this machine, as numbered steps.
 
@@ -303,6 +334,12 @@ def _keychain_short_hint() -> str:
         # not running, or the binding is present but cannot reach a bus. The
         # probe's own reason is the only thing that tells those apart, and it
         # is already in the diagnosis line above.
+        if _secret_service_present():
+            return (
+                "  A Secret Service is running, but its collection is locked --"
+                " that is what\\nthe store failed on. Unlock it and run setup"
+                " inside the same session:\\n" + "\\n".join(_keyring_start_hint())
+            )
         return (
             "  The Python side is complete -- what is missing is a running Secret"
             " Service.\n  Start it and run setup inside the same session:\n"
@@ -2065,7 +2102,20 @@ def run_doctor() -> bool:
         print(f"  secretstorage     importable ({_secretstorage_version() or 'version unknown'})")
     else:
         print("  secretstorage     MISSING or incomplete")
-    print(f"  Secret Service    {'reachable' if _secret_service_reachable() else 'not reachable'}")
+    if _secret_service_present():
+        # A daemon that answers but holds a locked collection is "running,
+        # locked", not "not reachable" -- the row that matters is the probe's.
+        try:
+            import secretstorage as _ss
+
+            _locked = not bool(
+                [c for c in _ss.get_all_collections(_ss.dbus_init()) if not c.is_locked()]
+            )
+        except Exception:
+            _locked = False
+        print(f"  Secret Service    {'running, collection locked' if _locked else 'reachable'}")
+    else:
+        print("  Secret Service    not reachable")
     print(f"  pip usable        {_pip_install_usable()}")
     print(
         f"  secrets file      {_SECRETS_PATH} ({'present' if os.path.isfile(_SECRETS_PATH) else 'absent'})"
@@ -2120,27 +2170,39 @@ def run_doctor() -> bool:
         print("  A Secret Service is reachable, so the fix is the Python side:")
         print(f"       {_keychain_install_command()}")
     elif os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
-        print("  A D-Bus session exists but no Secret Service answered on it.")
-        if not _gnome_keyring_daemon_present():
-            print("  The gnome-keyring-daemon binary is not on PATH, so the")
-            print("  start command below will fail until it is installed:")
-            print("       sudo apt install gnome-keyring libsecret-1-0")
-        if not _secretstorage_importable():
-            # "not reachable" and "binding missing" are the same row to a
-            # reader, and the second one is what actually blocks the store.
-            # Say which, and say it before the start command, so nobody starts
-            # a daemon to fix a Python import.
-            print("  The Python side is incomplete -- the Secret Service cannot")
-            print("  be asked anything until this is installed in this interpreter:")
-            print(f"       {_keychain_install_command()}")
-            print("  (a partial secretstorage install looks importable and is")
-            print("  not: the backend then fails with 'No module named keyrings')")
-        print("  Then start the daemon in a session and re-check:")
-        for line in _keyring_start_hint()[:-2]:
-            print(line)
-        print("  (that form is not the obvious one on purpose: --unlock alone")
-        print("  leaves the daemon's environment unset and setup runs before")
-        print("  the collection exists, which reads as 'no keychain'.)")
+        if _secret_service_present():
+            # The daemon is up; the probe failed on its locked collection.
+            # Printing "no Secret Service answered" here contradicts the
+            # store + read back row three lines above -- the reported box
+            # showed both, which reads as three problems where there is one.
+            print("  A Secret Service is running, but its collection is locked.")
+            print("  Unlock it and run setup inside the same session:")
+            for line in _keyring_start_hint()[:-2]:
+                print(line)
+            print("  (the unlock is what matters here: --start alone leaves")
+            print("  the collection locked, which reads as 'no keychain'.)")
+        else:
+            print("  A D-Bus session exists but no Secret Service answered on it.")
+            if not _gnome_keyring_daemon_present():
+                print("  The gnome-keyring-daemon binary is not on PATH, so the")
+                print("  start command below will fail until it is installed:")
+                print("       sudo apt install gnome-keyring libsecret-1-0")
+            if not _secretstorage_importable():
+                # "not reachable" and "binding missing" are the same row to a
+                # reader, and the second one is what actually blocks the store.
+                # Say which, and say it before the start command, so nobody starts
+                # a daemon to fix a Python import.
+                print("  The Python side is incomplete -- the Secret Service cannot")
+                print("  be asked anything until this is installed in this interpreter:")
+                print(f"       {_keychain_install_command()}")
+                print("  (a partial secretstorage install looks importable and is")
+                print("  not: the backend then fails with 'No module named keyrings')")
+            print("  Then start the daemon in a session and re-check:")
+            for line in _keyring_start_hint()[:-2]:
+                print(line)
+            print("  (that form is not the obvious one on purpose: --unlock alone")
+            print("  leaves the daemon's environment unset and setup runs before")
+            print("  the collection exists, which reads as 'no keychain'.)")
     else:
         print("  No D-Bus session in this shell -- typical over SSH or in a")
         print("  container. The daemon needs one, so start both and run setup")

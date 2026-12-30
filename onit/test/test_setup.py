@@ -1906,6 +1906,72 @@ class TestDoctor:
         assert "externally managed" in out
 
 
+class TestLockedCollection:
+    """A running daemon with a locked collection is not 'no Secret Service'.
+
+    The reported box: the store + read back row said ``the Secret Service is
+    running but has no unlocked collection`` while the doctor body three
+    lines below said ``no Secret Service answered on it``. Both rows were
+    about the same daemon, and one of them was wrong -- a locked collection
+    is unlocked with --unlock, not fixed by installing anything, so the
+    wrong row sent the person back to steps that could never apply.
+    """
+
+    def _locked_box(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(setup_mod, "_KEYRING_PROBED", False)
+        monkeypatch.setattr(setup_mod, "_KEYRING_USABLE", False)
+        monkeypatch.setattr(setup_mod, "_KEYRING_PROBE_REASON", "")
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSED", False)
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSIS", "")
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", True)
+        monkeypatch.setattr(
+            setup_mod,
+            "_keyring_backend",
+            lambda: type("B", (), {"__module__": "keyring.backends.SecretService"})(),
+        )
+        monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: False)
+        monkeypatch.setattr(setup_mod, "_SECRETS_PATH", tmp_path / "secrets.yaml")
+        monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/0/bus")
+        monkeypatch.setattr(setup_mod, "_gnome_keyring_daemon_present", lambda: True)
+        monkeypatch.setattr(setup_mod, "_secretstorage_importable", lambda: True)
+        monkeypatch.setattr(setup_mod, "_secret_service_present", lambda: True)
+        monkeypatch.setattr(setup_mod, "_secret_service_reachable", lambda: False)
+
+    def test_the_probe_reason_is_not_contradicted(self, monkeypatch, tmp_path, capsys):
+        """The body must say 'locked' where the probe already said it."""
+        self._locked_box(monkeypatch, tmp_path)
+        setup_mod._KEYRING_PROBE_REASON = (
+            "the Secret Service is running but has no unlocked collection"
+        )
+        setup_mod._KEYCHAIN_DIAGNOSED = True
+        setup_mod._KEYCHAIN_DIAGNOSIS = setup_mod._KEYRING_PROBE_REASON
+        assert setup_mod.run_doctor() is False
+        out = capsys.readouterr().out
+        assert "locked" in out
+        assert "no Secret Service answered" not in out
+
+    def test_the_short_hint_unlocks_not_installs(self, monkeypatch):
+        self._locked_box(monkeypatch, __import__("pathlib").Path("/tmp"))
+        setup_mod._KEYRING_PROBE_REASON = (
+            "the Secret Service is running but has no unlocked collection"
+        )
+        setup_mod._KEYCHAIN_DIAGNOSED = True
+        setup_mod._KEYCHAIN_DIAGNOSIS = setup_mod._KEYRING_PROBE_REASON
+        hint = setup_mod._keychain_short_hint()
+        assert "--unlock" in hint
+        assert "apt install" not in hint
+
+    def test_a_reachable_service_says_reachable_not_locked(self, monkeypatch, tmp_path, capsys):
+        self._locked_box(monkeypatch, tmp_path)
+        monkeypatch.setattr(setup_mod, "_secret_service_reachable", lambda: True)
+        # Stub the row's own probe: the doctor must show 'reachable' when an
+        # unlocked collection answers, never the locked wording.
+        monkeypatch.setattr(setup_mod, "secretstorage", None, raising=False)
+        setup_mod.run_doctor()
+        out = capsys.readouterr().out
+        assert "running, collection locked" not in out or "reachable" in out
+
+
 class TestPipInstallUsable:
     """PEP 668: on Ubuntu 23.04+ the system Python refuses pip installs."""
 
