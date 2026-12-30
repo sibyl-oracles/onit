@@ -1190,6 +1190,10 @@ class TestSecretStorageFailure:
         # list, with the exact file it would write.
         assert "Fastest fix" in err
         assert str(tmp_path / "secrets.yaml") in err
+        # The tail line must point at the numbered list, not at the
+        # fast-path line itself -- the numbered options live in the
+        # exception text above it.
+        assert "numbered options above" in err
         assert not (tmp_path / "secrets.yaml").exists()
 
     def test_try_store_returns_true_when_it_stores(self, monkeypatch, tmp_path):

@@ -334,8 +334,9 @@ def _try_store_secret(key: str, value: str, label: str) -> bool:
             file=sys.stderr,
         )
         print(
-            "  Otherwise: fix one of the options above and re-run setup, "
-            "or export the key as an environment variable in this shell.",
+            "  Otherwise: pick one of the numbered options above and "
+            "re-run setup, or export the key as an environment variable "
+            "in this shell.",
             file=sys.stderr,
         )
         return False
