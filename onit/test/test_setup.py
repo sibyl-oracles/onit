@@ -1180,8 +1180,11 @@ class TestFileSecretsOptIn:
         """One yes at the prompt covers every later read, no env var needed."""
         self._patch(monkeypatch, tmp_path, keychain=False)
         (tmp_path / "secrets.yaml").write_text("_allow_file_secrets: true\ngithub_token: ghp-x\n")
-        assert setup_mod._file_secrets_allowed() is True
+        # The marker is read consent: the key is served, no env var exported.
+        assert setup_mod._file_secrets_readable() is True
         assert setup_mod.get_secret("github_token") == "ghp-x"
+        # ...but it never re-arms writes; only the env var does that.
+        assert setup_mod._file_secrets_allowed() is False
 
     def test_a_keychain_keeps_the_file_off_limits(self, monkeypatch, tmp_path):
         """With a keychain, an un-opted-in file is still invisible."""
@@ -1189,6 +1192,169 @@ class TestFileSecretsOptIn:
         (tmp_path / "secrets.yaml").write_text("github_token: ghp-x\n")
         assert setup_mod._file_secrets_allowed() is False
         assert setup_mod.get_secret("github_token") is None
+
+
+class TestAStoredKeySurvivesAKeychain:
+    """A key saved on a keyring-less box must not vanish when one appears.
+
+    The reported flow: on a headless Ubuntu box setup offered the plaintext
+    file, the person answered yes, and the key was written with its consent
+    marker. Later a keyring package was installed (no Secret Service behind
+    it, so still no usable keychain). ``onit setup --show`` then listed every
+    key as "not set" -- the key was in the file, and every read was gated on
+    the *write* opt-in (the env var), which that box never had. A keychain
+    becoming available changes where new secrets go; it must not hide one
+    already stored.
+    """
+
+    def _box(self, monkeypatch, tmp_path, keychain: bool):
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", keychain)
+        monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: keychain)
+        monkeypatch.setattr(setup_mod, "_SECRETS_PATH", tmp_path / "secrets.yaml")
+        monkeypatch.delenv("ONIT_ALLOW_FILE_SECRETS", raising=False)
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+    def _consented_file(self, tmp_path, body="github_token: ghp-x\n"):
+        (tmp_path / "secrets.yaml").write_text("_allow_file_secrets: true\n" + body)
+
+    def test_a_consented_key_is_read_with_no_env_var(self, monkeypatch, tmp_path):
+        self._box(monkeypatch, tmp_path, keychain=False)
+        self._consented_file(tmp_path)
+        assert setup_mod._file_secrets_readable() is True
+        assert setup_mod.get_secret("github_token") == "ghp-x"
+
+    def test_a_consented_key_is_still_read_when_a_keychain_appears(self, monkeypatch, tmp_path):
+        """The regression: installing keyring made the stored key disappear."""
+        self._box(monkeypatch, tmp_path, keychain=True)
+        self._consented_file(tmp_path)
+        assert setup_mod.get_secret("github_token") == "ghp-x"
+
+    def test_show_lists_a_consented_key_with_a_keychain_present(self, monkeypatch, tmp_path):
+        self._box(monkeypatch, tmp_path, keychain=True)
+        self._consented_file(tmp_path)
+        assert setup_mod._file_secrets_names() == ["github_token"]
+
+    def test_an_endpoint_key_in_the_file_still_authenticates(self, monkeypatch, tmp_path):
+        self._box(monkeypatch, tmp_path, keychain=True)
+        self._consented_file(tmp_path, "endpoint_key:https://utak.ai/v1: sk-1\n")
+        assert setup_mod.get_endpoint_key("https://utak.ai/v1") == "sk-1"
+
+    def test_the_marker_alone_does_not_authorize_new_writes(self, monkeypatch, tmp_path):
+        """Reading is wider; writing still needs the env var or a fresh yes."""
+        self._box(monkeypatch, tmp_path, keychain=True)
+        self._consented_file(tmp_path)
+        assert setup_mod._file_secrets_allowed() is False
+
+    def test_an_unmarked_file_stays_invisible(self, monkeypatch, tmp_path):
+        self._box(monkeypatch, tmp_path, keychain=True)
+        (tmp_path / "secrets.yaml").write_text("github_token: ghp-x\n")
+        assert setup_mod._file_secrets_readable() is False
+        assert setup_mod.get_secret("github_token") is None
+        assert setup_mod._file_secrets_names() == []
+
+    def test_delete_reaches_a_consented_file(self, monkeypatch, tmp_path):
+        """'-' at the prompt must clear the copy the tool is reading."""
+        self._box(monkeypatch, tmp_path, keychain=True)
+        self._consented_file(tmp_path)
+        setup_mod.delete_secret("github_token")
+        assert setup_mod.get_secret("github_token") is None
+        assert "github_token" not in (tmp_path / "secrets.yaml").read_text()
+
+    def test_show_names_where_secrets_are_stored(self, monkeypatch, tmp_path, capsys):
+        self._box(monkeypatch, tmp_path, keychain=False)
+        self._consented_file(tmp_path)
+        monkeypatch.setattr(setup_mod, "_load_config", lambda: {})
+        setup_mod.show_config()
+        out = capsys.readouterr().out
+        assert "Secrets are stored in" in out
+        assert str(tmp_path / "secrets.yaml") in out
+
+    def test_show_says_nothing_is_stored_yet(self, monkeypatch, tmp_path, capsys):
+        self._box(monkeypatch, tmp_path, keychain=False)
+        monkeypatch.setattr(setup_mod, "_load_config", lambda: {})
+        setup_mod.show_config()
+        out = capsys.readouterr().out
+        assert "nowhere yet" in out and "--doctor" in out
+
+    def test_the_doctor_reports_what_the_file_holds(self, monkeypatch, tmp_path, capsys):
+        self._box(monkeypatch, tmp_path, keychain=False)
+        self._consented_file(tmp_path)
+        setup_mod.run_doctor()
+        out = capsys.readouterr().out
+        assert "secrets in file   1 (consent marker: yes)" in out
+        assert "file readable     yes" in out
+
+    def test_the_doctor_flags_an_unreadable_file(self, monkeypatch, tmp_path, capsys):
+        self._box(monkeypatch, tmp_path, keychain=False)
+        (tmp_path / "secrets.yaml").write_text("github_token: ghp-x\n")
+        setup_mod.run_doctor()
+        out = capsys.readouterr().out
+        assert "consent marker: no" in out
+        assert "file readable     NO" in out
+        assert "ONIT_ALLOW_FILE_SECRETS=1" in out
+
+
+class TestTheShortKeychainHint:
+    """A box missing only the daemon must not be told to install packages again.
+
+    The reported loop: the wizard printed a four-step guide whose first step
+    was ``sudo apt install ...``, on a box where those packages were already
+    installed and the only missing piece was a running Secret Service. The
+    person ran the same apt command again, nothing changed, and the advice
+    read as broken.
+    """
+
+    def _box(self, monkeypatch, keychain=True, daemon=True, secretstorage=True, reachable=False):
+        # ``keychain`` is the *usable* keychain, not whether the package
+        # imports: "Python complete, daemon present" is a box with keyring
+        # installed and no daemon answering. Passing False here means the
+        # package is missing, which is a different hint.
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", True)
+        monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: keychain)
+        monkeypatch.setattr(setup_mod, "_gnome_keyring_daemon_present", lambda: daemon)
+        monkeypatch.setattr(setup_mod, "_secretstorage_importable", lambda: secretstorage)
+        # "Python complete, daemon present" is only the daemon case when the
+        # daemon is not answering; a reachable Secret Service that still fails
+        # is a different box with a different next step.
+        monkeypatch.setattr(setup_mod, "_secret_service_reachable", lambda: reachable)
+
+    def test_python_complete_and_daemon_present_names_only_the_start(self, monkeypatch):
+        self._box(monkeypatch)
+        hint = setup_mod._keychain_short_hint()
+        assert "sudo apt install" not in hint
+        assert "dbus-run-session" in hint
+
+    def test_a_missing_daemon_binary_names_apt_for_it(self, monkeypatch):
+        self._box(monkeypatch, daemon=False)
+        hint = setup_mod._keychain_short_hint()
+        assert "sudo apt install gnome-keyring" in hint
+        assert "dbus-run-session" in hint
+
+    def test_a_missing_binding_falls_back_to_the_full_guide(self, monkeypatch):
+        self._box(monkeypatch, secretstorage=False)
+        hint = setup_mod._keychain_short_hint()
+        assert "Full" not in hint
+        assert "1. Install the Secret Service backend" in hint
+
+    def test_the_wizard_prints_the_short_hint(self, monkeypatch, tmp_path, capsys):
+        self._box(monkeypatch)
+        monkeypatch.setattr(setup_mod, "_SECRETS_PATH", tmp_path / "secrets.yaml")
+        monkeypatch.delenv("ONIT_ALLOW_FILE_SECRETS", raising=False)
+        monkeypatch.setattr(setup_mod, "_keychain_diagnosis", lambda: "no daemon")
+        # Stop the wizard right after the warning, before it prompts.
+        monkeypatch.setattr(setup_mod, "_edit_endpoints", lambda cfg: None)
+        monkeypatch.setattr(setup_mod, "_prompt_settings", lambda cfg, s: None)
+        monkeypatch.setattr(setup_mod, "_prompt_secrets", lambda *a, **k: None)
+        monkeypatch.setattr(setup_mod, "_save_config", lambda cfg: None)
+        monkeypatch.setattr("builtins.input", lambda prompt="": "")
+        # ``run_setup`` reads ``_keyring_usable`` directly -- the public
+        # ``keyring_usable`` wrapper is for reporting callers, not the wizard's
+        # gate -- so the patch has to sit on the name the wizard asks.
+        monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: False)
+        setup_mod.run_setup()
+        err = capsys.readouterr().err
+        assert "Warning: no usable OS keychain." in err
+        assert "sudo apt install gnome-keyring libsecret-1-0 python3-secretstorage" not in err
 
 
 class TestSecretStorageFailure:
@@ -1304,8 +1470,10 @@ class TestSecretStorageFailure:
         assert "Store 'github_token'" in err
         assert "Stored in" in err
         # Consent travels with the file: reads work with no env var.
-        assert setup_mod._file_secrets_allowed() is True
+        assert setup_mod._file_secrets_readable() is True
         assert setup_mod.get_secret("github_token") == "ghp-x"
+        # ...while the door for new writes stays shut after this run.
+        assert setup_mod._file_secrets_allowed() is False
         # The marker is bookkeeping, not a secret: never surfaced in the UI.
         assert setup_mod._file_secrets_names() == ["github_token"]
 
@@ -1508,8 +1676,9 @@ class TestKeychainProbe:
             def delete_password(self, service, user):
                 store.pop((service, user), None)
 
-        monkeypatch.setitem(sys.modules, "keyring", FakeKeyring())
-        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: object())
+        fake = FakeKeyring()
+        monkeypatch.setitem(sys.modules, "keyring", fake)
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: fake)
         assert setup_mod._keyring_usable() is True
         assert store == {}, "the probe must delete what it wrote"
 
@@ -1528,7 +1697,9 @@ class TestKeychainProbe:
             def delete_password(self, service, user):
                 pass
 
-        monkeypatch.setitem(sys.modules, "keyring", FakeKeyring())
+        fake = FakeKeyring()
+        monkeypatch.setitem(sys.modules, "keyring", fake)
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: fake)
         setup_mod._keychain_probe()
         assert seen and all(s != setup_mod.SERVICE_NAME for s in seen)
 
@@ -1546,8 +1717,9 @@ class TestKeychainProbe:
             def delete_password(self, service, user):
                 pass
 
-        monkeypatch.setitem(sys.modules, "keyring", FakeKeyring())
-        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: object())
+        fake = FakeKeyring()
+        monkeypatch.setitem(sys.modules, "keyring", fake)
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: fake)
         assert setup_mod._keyring_usable() is False
         assert "D-Bus" in setup_mod._KEYRING_PROBE_REASON
 
@@ -1575,7 +1747,9 @@ class TestKeychainProbe:
             def delete_password(self, service, user):
                 pass
 
-        monkeypatch.setitem(sys.modules, "keyring", FakeKeyring())
+        fake = FakeKeyring()
+        monkeypatch.setitem(sys.modules, "keyring", fake)
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: fake)
         ok, reason = setup_mod._keychain_probe()
         assert ok is False
         assert "did not return it" in reason
@@ -1596,6 +1770,94 @@ class TestKeychainProbe:
         hint = setup_mod._keychain_setup_hint()
         assert "gnome-keyring-daemon --unlock --components=secrets && onit setup" not in hint
         assert "eval" in hint
+
+
+class TestPartialSecretstorage:
+    """``No module named 'keyrings'`` -- one broken import, four misleading rows.
+
+    The reported box printed ``keyring backend Keyring``, ``backend module
+    keyring.backends.SecretService``, ``secretstorage importable``, ``Secret
+    Service not reachable`` and ``store + read back FAILED -- No module named
+    'keyrings'``. Nothing is called ``keyrings``: keyring's SecretService
+    module guards ``import secretstorage`` in a try/except and then runs
+    anyway, so a binding that half-imports yields a backend that names itself
+    correctly and cannot store a byte. The probe must say which module is
+    missing, and must not trust the backend discovery picked.
+    """
+
+    def _reset(self, monkeypatch):
+        monkeypatch.setattr(setup_mod, "_KEYRING_PROBED", False)
+        monkeypatch.setattr(setup_mod, "_KEYRING_USABLE", False)
+        monkeypatch.setattr(setup_mod, "_KEYRING_PROBE_REASON", "")
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", True)
+
+    def test_the_reason_names_the_binding_not_the_phantom_module(self, monkeypatch):
+        self._reset(monkeypatch)
+
+        class BrokenBackend:
+            def set_password(self, service, user, value):
+                raise ModuleNotFoundError("No module named 'keyrings'")
+
+            def get_password(self, service, user):
+                return None
+
+            def delete_password(self, service, user):
+                pass
+
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: BrokenBackend())
+        ok, reason = setup_mod._keychain_probe()
+        assert ok is False
+        assert "keyrings" not in reason, "the phantom module is not what to install"
+        assert "secretstorage" in reason
+
+    def test_a_missing_module_is_named(self, monkeypatch):
+        self._reset(monkeypatch)
+        reason = setup_mod._describe_keyring_error(
+            ModuleNotFoundError("No module named 'secretstorage'")
+        )
+        assert "secretstorage" in reason
+        assert "No module named" not in reason
+
+    def test_the_probe_does_not_trust_the_discovered_backend(self, monkeypatch):
+        """Discovery picked a backend that cannot work; the probe must notice."""
+        self._reset(monkeypatch)
+        store = {}
+
+        class GoodBackend:
+            def set_password(self, service, user, value):
+                store[(service, user)] = value
+
+            def get_password(self, service, user):
+                return store.get((service, user))
+
+            def delete_password(self, service, user):
+                store.pop((service, user), None)
+
+        class BrokenModule:
+            def set_password(self, *a):
+                raise ModuleNotFoundError("No module named 'keyrings'")
+
+            get_password = delete_password = set_password
+
+        monkeypatch.setitem(sys.modules, "keyring", BrokenModule())
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: GoodBackend())
+        ok, reason = setup_mod._keychain_probe()
+        assert ok is False, "the module-level path is what the wizard uses"
+        assert "secretstorage" in reason
+
+    def test_a_partial_binding_is_not_importable(self, monkeypatch):
+        """``import secretstorage`` alone succeeds on a partial install."""
+        monkeypatch.setitem(sys.modules, "secretstorage", object())
+        monkeypatch.setitem(sys.modules, "secretstorage.exceptions", None)
+        assert setup_mod._secretstorage_importable() is False
+
+    def test_the_short_hint_names_the_python_side_first(self, monkeypatch):
+        """Starting a daemon cannot fix a missing binding."""
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", True)
+        monkeypatch.setattr(setup_mod, "_secretstorage_importable", lambda: False)
+        hint = setup_mod._keychain_short_hint()
+        assert "pip install secretstorage keyring" in hint or "secretstorage" in hint
+        assert "dbus-run-session" not in hint.split("secretstorage")[0]
 
 
 class TestDoctor:

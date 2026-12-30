@@ -227,6 +227,7 @@ def _secret_service_reachable() -> bool:
         return False
     try:
         import secretstorage  # noqa: F401
+        import secretstorage.exceptions  # noqa: F401
     except Exception:
         return False
     try:
@@ -279,6 +280,40 @@ def _keychain_setup_hint() -> str:
         "     variable in this shell instead.",
     ]
     return "\n".join(lines)
+
+
+def _keychain_short_hint() -> str:
+    """The one step still missing here, or the full guide when unsure.
+
+    Decided from what is actually installed: packages present and no daemon
+    answering means the only remaining step is starting it, and printing the
+    install list again sends the person back to commands that already
+    succeeded.
+    """
+    if not _secretstorage_importable() or not KEYRING_AVAILABLE:
+        return "  For a real keychain, see:\n" + _keychain_setup_hint()
+    if not _gnome_keyring_daemon_present():
+        return (
+            "  The Python side is complete; the daemon binary is missing:\n"
+            "       sudo apt install gnome-keyring libsecret-1-0\n"
+            "  Then start it and re-check:\n" + "\n".join(_keyring_start_hint())
+        )
+    if not _secret_service_reachable():
+        # Everything is installed and nothing answers: either the daemon is
+        # not running, or the binding is present but cannot reach a bus. The
+        # probe's own reason is the only thing that tells those apart, and it
+        # is already in the diagnosis line above.
+        return (
+            "  The Python side is complete -- what is missing is a running Secret"
+            " Service.\n  Start it and run setup inside the same session:\n"
+            + "\n".join(_keyring_start_hint())
+            + "\n  'onit setup --doctor' says which part is still missing."
+        )
+    return (
+        "  A Secret Service answers, but the store still failed -- the reason"
+        " above is\nthe keychain's own error. Re-check with:\n"
+        "       onit setup --doctor"
+    )
 
 
 # ── Configurable secrets ────────────────────────────────────────────
@@ -486,15 +521,25 @@ _FILE_SECRETS_MARKER = "_allow_file_secrets"
 
 
 def _file_secrets_allowed() -> bool:
-    """True when plaintext file secrets are explicitly opted in.
+    """True when plaintext file secrets may be *written* here.
 
     ~/.onit/secrets.yaml is a plaintext fallback that exists for environments
-    with no OS keychain (e.g. headless servers without gnome-keyring). It is
-    off by default: opt-in is the ONIT_ALLOW_FILE_SECRETS env var, or a
-    consent marker written into the file by an earlier explicit yes at the
-    setup prompt -- the marker travels with the file, so one consent covers
-    every later read without the env var being exported again.
+    with no OS keychain (e.g. headless servers without gnome-keyring). Writing
+    it is off by default: the opt-in is the ONIT_ALLOW_FILE_SECRETS env var.
+    An explicit yes at the setup prompt authorizes one write in that run and
+    records the consent marker in the file, so every later *read* works
+    without the env var being exported again -- but it does not leave the
+    door open for later writes.
 
+    Reading is a separate question, answered by ``_file_secrets_readable``:
+    a key that is already in the file is not made to disappear by a keychain
+    that has since become usable.
+
+    The marker is deliberately *not* consulted here. It records read consent,
+    which ``_file_secrets_readable`` already honours; letting it count as
+    write consent too would collapse the two questions back into one, and
+    the two-questions split is what keeps a stored key readable while new
+    writes still go to the keychain.
     """
     val = os.environ.get(_FILE_SECRETS_ENV)
     if bool(val) and val.strip().lower() in {
@@ -504,14 +549,41 @@ def _file_secrets_allowed() -> bool:
         "on",
     }:
         return True
-    if os.path.isfile(_SECRETS_PATH):
-        try:
-            with open(_SECRETS_PATH, "r") as f:
-                data = yaml.safe_load(f) or {}
-        except (OSError, yaml.YAMLError):
-            return False
-        return bool(data.get(_FILE_SECRETS_MARKER))
     return False
+
+
+def _file_secrets_marked() -> bool:
+    """True when secrets.yaml exists and carries its consent marker.
+
+    The marker is what an explicit yes at the setup prompt writes, so it is
+    the file's own record that someone agreed to keep secrets in it. It says
+    nothing about the env var, which is why reads and writes ask different
+    questions.
+    """
+    if not os.path.isfile(_SECRETS_PATH):
+        return False
+    try:
+        with open(_SECRETS_PATH, "r") as f:
+            data = yaml.safe_load(f) or {}
+    except (OSError, yaml.YAMLError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    return bool(data.get(_FILE_SECRETS_MARKER))
+
+
+def _file_secrets_readable() -> bool:
+    """True when secrets already in secrets.yaml should be read back.
+
+    Wider than ``_file_secrets_allowed`` on purpose. The reported bug: a key
+    saved on a keyring-less Ubuntu box (yes at the consent prompt, marker
+    written) vanished from ``onit setup --show`` the moment a keyring package
+    was installed -- every read was gated on the *write* opt-in, which that
+    box never had, so the key was still in the file and invisible to the tool
+    that wrote it. A keychain becoming available must not hide a secret the
+    person already agreed to store; it only means new secrets go there.
+    """
+    return _file_secrets_allowed() or _file_secrets_marked()
 
 
 def _file_store_secret(key: str, value: str):
@@ -732,7 +804,7 @@ def delete_secret(key: str):
             keyring.delete_password(SERVICE_NAME, key)
         except Exception:
             pass
-    if _file_secrets_allowed() and os.path.isfile(_SECRETS_PATH):
+    if _file_secrets_readable() and os.path.isfile(_SECRETS_PATH):
         try:
             with open(_SECRETS_PATH, "r") as f:
                 data = yaml.safe_load(f) or {}
@@ -764,7 +836,7 @@ def get_secret(key: str) -> str | None:
                 return val
         except Exception:
             pass
-    return _file_get_secret(key) if _file_secrets_allowed() else None
+    return _file_get_secret(key) if _file_secrets_readable() else None
 
 
 # ── Per-endpoint API keys ───────────────────────────────────────────
@@ -1226,13 +1298,16 @@ def known_endpoints(config: dict) -> list[dict]:
 
 
 def _file_secrets_names() -> list[str]:
-    """The secret names in the 0600 fallback file — [] unless opted in.
+    """The secret names in the 0600 fallback file — [] when it is not in use.
 
-    Returns [] when the file is absent OR when plaintext file secrets are
-    not explicitly enabled (ONIT_ALLOW_FILE_SECRETS), so an existing file
-    is not surfaced anywhere in the UI.
+    Returns [] when the file is absent, or when it carries no consent marker
+    and the env var is unset. A file someone agreed to (marker written by an
+    explicit yes) is listed even if a keychain has since become usable: those
+    are the secrets the tool is actually reading, so hiding them from the
+    table that exists to show where keys come from is how a working key comes
+    to look missing.
     """
-    if not _file_secrets_allowed():
+    if not _file_secrets_readable():
         return []
     try:
         if os.path.isfile(_SECRETS_PATH):
@@ -1744,12 +1819,33 @@ def _print_secrets(secrets: list[tuple]) -> None:
         print(f"  {label:.<40s} {secret_status(key, env_var)}")
 
 
+def _print_secret_stores() -> None:
+    """One line saying where secrets are read from and written to.
+
+    ``--show`` printed a column of "not set" with no hint that a key could be
+    sitting in a file the tool was not reading, which is what made a stored
+    key look lost. The two stores are named separately because they can
+    differ: a keychain that became usable takes new secrets while the file
+    keeps serving the ones already in it.
+    """
+    if _keyring_usable():
+        where = f"OS keychain (service '{SERVICE_NAME}')"
+    elif _file_secrets_readable():
+        where = f"{_SECRETS_PATH} (mode 0600, plaintext)"
+    else:
+        where = "nowhere yet -- 'onit setup --doctor' says why"
+    print(f"\n  Secrets are stored in {where}")
+    if _file_secrets_readable() and _keyring_usable():
+        print(f"  Secrets already in {_SECRETS_PATH} are still read from there.")
+
+
 def show_config():
     """Print current configuration with masked secrets."""
     config = _load_config()
 
     print("\n  OnIt Configuration")
     print("  " + "─" * 50)
+    _print_secret_stores()
 
     print("\n  Model serving")
     entries = _endpoint_list(config) or _entries_from_host(config)
@@ -1965,12 +2061,45 @@ def run_doctor() -> bool:
         if backend is not None:
             print(f"  backend module    {type(backend).__module__}")
     print(f"  D-Bus session     {os.environ.get('DBUS_SESSION_BUS_ADDRESS') or 'none'}")
-    print(f"  secretstorage     {'importable' if _secretstorage_importable() else 'missing'}")
+    if _secretstorage_importable():
+        print(f"  secretstorage     importable ({_secretstorage_version() or 'version unknown'})")
+    else:
+        print("  secretstorage     MISSING or incomplete")
     print(f"  Secret Service    {'reachable' if _secret_service_reachable() else 'not reachable'}")
     print(f"  pip usable        {_pip_install_usable()}")
     print(
         f"  secrets file      {_SECRETS_PATH} ({'present' if os.path.isfile(_SECRETS_PATH) else 'absent'})"
     )
+    if os.path.isfile(_SECRETS_PATH):
+        # Presence alone is not the question anyone asks: a file full of keys
+        # that setup refuses to read looks exactly like an empty one, and that
+        # is how a stored key came to be reported as gone.
+        #
+        # The count must come from the file itself, not from
+        # ``_file_secrets_names()``: that function is gated on what setup
+        # would *read*, so an unmarked file reports [] and the doctor then
+        # has nothing to flag -- the exact case this row exists for. The
+        # consent marker decides readability, not what the file contains.
+        try:
+            with open(_SECRETS_PATH, "r") as f:
+                file_data = yaml.safe_load(f) or {}
+        except (OSError, yaml.YAMLError):
+            file_data = {}
+        file_names = (
+            [k for k in file_data if k != _FILE_SECRETS_MARKER]
+            if isinstance(file_data, dict)
+            else []
+        )
+        names = _file_secrets_names()
+        marker = "yes" if _file_secrets_marked() else "no"
+        print(f"  secrets in file   {len(file_names)} (consent marker: {marker})")
+        if file_names and not _file_secrets_readable():
+            print(
+                f"  file readable     NO -- set {_FILE_SECRETS_ENV}=1 to read "
+                f"{_SECRETS_PATH} (it has no consent marker)"
+            )
+        elif names:
+            print(f"  file readable     yes -- {len(names)} secret(s) read from the file")
     usable = _keyring_usable()
     if KEYRING_AVAILABLE:
         print(
@@ -1997,8 +2126,15 @@ def run_doctor() -> bool:
             print("  start command below will fail until it is installed:")
             print("       sudo apt install gnome-keyring libsecret-1-0")
         if not _secretstorage_importable():
-            print("  The Python side is also incomplete:")
+            # "not reachable" and "binding missing" are the same row to a
+            # reader, and the second one is what actually blocks the store.
+            # Say which, and say it before the start command, so nobody starts
+            # a daemon to fix a Python import.
+            print("  The Python side is incomplete -- the Secret Service cannot")
+            print("  be asked anything until this is installed in this interpreter:")
             print(f"       {_keychain_install_command()}")
+            print("  (a partial secretstorage install looks importable and is")
+            print("  not: the backend then fails with 'No module named keyrings')")
         print("  Then start the daemon in a session and re-check:")
         for line in _keyring_start_hint()[:-2]:
             print(line)
@@ -2015,7 +2151,7 @@ def run_doctor() -> bool:
     print()
     print("  Full instructions:")
     print(_keychain_setup_hint())
-    if _file_secrets_allowed():
+    if _file_secrets_readable():
         print()
         print(f"  Meanwhile secrets are stored in {_SECRETS_PATH} (mode 0600).")
     return False
@@ -2138,12 +2274,32 @@ def _gnome_keyring_daemon_present() -> bool:
 
 
 def _secretstorage_importable() -> bool:
-    """True when the libsecret Python binding is installed."""
+    """True when the libsecret Python binding is installed.
+
+    Importing the top-level module is not enough. ``secretstorage`` is a
+    package: ``import secretstorage`` succeeds when only its ``__init__``
+    resolves, and the backend then fails later on a submodule it needs. The
+    reported box had ``secretstorage importable`` and ``Secret Service not
+    reachable`` and a store that raised ``No module named 'keyrings'`` -- three
+    rows that read as three problems and were one: a partial install. So the
+    check imports what keyring's backend actually imports.
+    """
     try:
         import secretstorage  # noqa: F401
+        import secretstorage.exceptions  # noqa: F401
     except Exception:
         return False
     return True
+
+
+def _secretstorage_version() -> str:
+    """The installed binding's version, or '' when it is absent."""
+    try:
+        from importlib.metadata import version
+
+        return version("secretstorage")
+    except Exception:
+        return ""
 
 
 _PROBE_KEY = "onit:keychain-probe"
@@ -2169,19 +2325,39 @@ def _keychain_probe() -> tuple:
         import keyring
     except Exception as exc:  # pragma: no cover - import already checked
         return False, f"keyring does not import ({exc})"
+    # The backend the module-level ``keyring`` functions use is the one
+    # discovery picked, and discovery can pick a backend that cannot work here
+    # -- the reported box had ``keyring.backends.SecretService`` selected while
+    # ``secretstorage`` itself was broken, so every store raised from inside a
+    # module that never imported. The probe therefore writes through a backend
+    # it has just seen work, not through whatever discovery left lying around.
+    backend = _keyring_backend()
+    if backend is None:
+        return False, "no keyring backend could be constructed here"
     try:
-        keyring.set_password(_PROBE_KEY, "probe", "x")
+        backend.set_password(_PROBE_KEY, "probe", "x")
     except Exception as exc:
         return False, _describe_keyring_error(exc)
     try:
-        got = keyring.get_password(_PROBE_KEY, "probe")
+        got = backend.get_password(_PROBE_KEY, "probe")
     except Exception as exc:
         return False, _describe_keyring_error(exc)
     finally:
         try:
-            keyring.delete_password(_PROBE_KEY, "probe")
+            backend.delete_password(_PROBE_KEY, "probe")
         except Exception:
             pass
+    if got != "x":
+        return False, "the keychain accepted a secret but did not return it"
+    # A backend that answers is not proof the rest of the process agrees: the
+    # wizard stores through the module-level functions, so the round trip has
+    # to happen on that path too. Cheap -- the backend is already warm.
+    try:
+        keyring.set_password(_PROBE_KEY, "probe-module", "x")
+        got = keyring.get_password(_PROBE_KEY, "probe-module")
+        keyring.delete_password(_PROBE_KEY, "probe-module")
+    except Exception as exc:
+        return False, _describe_keyring_error(exc)
     if got != "x":
         return False, "the keychain accepted a secret but did not return it"
     return True, ""
@@ -2191,6 +2367,25 @@ def _describe_keyring_error(exc: Exception) -> str:
     """One line naming what the keychain refused to do, in plain words."""
     text = str(exc) or type(exc).__name__
     lowered = text.lower()
+    if "no module named" in lowered:
+        # ``No module named 'keyrings'`` is not a missing package the person
+        # can install: nothing is called ``keyrings``. It is keyring's own
+        # ``backends.SecretService`` module failing its guarded
+        # ``import secretstorage`` and then being used anyway -- the backend
+        # reports a name and a module while the binding it needs never loaded.
+        # Naming the module that is actually absent is the whole fix.
+        missing = text.split("No module named", 1)[1].strip().strip("'\"")
+        if missing.startswith("keyrings"):
+            return (
+                "the Secret Service backend imported without its "
+                "'secretstorage' binding, so the keychain cannot be reached "
+                "(install it in this interpreter: "
+                f"{_keychain_install_command()})"
+            )
+        return (
+            f"the keychain backend needs the '{missing}' module, which is not "
+            f"installed in this interpreter ({_keychain_install_command()})"
+        )
     if "dbus" in lowered or "session bus" in lowered:
         return (
             "no D-Bus session for the Secret Service to answer on "
@@ -2214,14 +2409,19 @@ def run_setup(show_only: bool = False):
 
     if not _keyring_usable():
         diagnosis = _keychain_diagnosis()
-        if _file_secrets_allowed():
+        # The full install guide is for a box that is missing something. When
+        # every package is present and only the daemon is not running, the
+        # numbered list repeats three installs that are already done -- which
+        # is how a person comes to run the same apt command a fourth time and
+        # conclude the advice is broken. Name the one remaining step instead.
+        short = _keychain_short_hint()
+        if _file_secrets_readable():
             print(
                 "Warning: no usable OS keychain.\n"
                 f"  Why: {diagnosis}.\n"
                 f"  Secrets are stored in plaintext in {_SECRETS_PATH} "
                 "(mode 0600).\n"
-                "  For a real keychain, see:\n"
-                f"{_keychain_setup_hint()}",
+                f"{short}",
                 file=sys.stderr,
             )
         else:
@@ -2232,8 +2432,7 @@ def run_setup(show_only: bool = False):
                 f"({_SECRETS_PATH}, mode 0600) before you type it -- answer y\n"
                 "  to save it there, n to skip that key. To avoid the question "
                 f"entirely, set {_FILE_SECRETS_ENV}=1.\n"
-                "  For a real keychain, see:\n"
-                f"{_keychain_setup_hint()}",
+                f"{short}",
                 file=sys.stderr,
             )
 
