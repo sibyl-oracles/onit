@@ -2,6 +2,7 @@
 
 import os
 import sys
+import sysconfig
 
 import pytest
 
@@ -1566,6 +1567,7 @@ class TestVenvKeychain:
 
     def test_install_line_uses_pip_inside_a_venv(self, monkeypatch):
         monkeypatch.setattr(setup_mod, "_interpreter_is_venv", lambda: True)
+        monkeypatch.setattr(setup_mod, "_gnome_keyring_daemon_present", lambda: True)
         assert setup_mod._keychain_install_command() == "pip install secretstorage keyring"
 
     def test_install_line_uses_apt_on_the_system_python(self, monkeypatch):
@@ -1583,11 +1585,13 @@ class TestVenvKeychain:
         self._venv(monkeypatch, secretstorage=True)
         assert "secretstorage' is not" not in setup_mod._keychain_diagnosis()
 
-    def test_the_hint_never_tells_a_venv_to_use_apt(self, monkeypatch):
+    def test_the_hint_never_tells_a_venv_to_use_apt_for_python_packages(self, monkeypatch):
         self._venv(monkeypatch)
+        monkeypatch.setattr(setup_mod, "_gnome_keyring_daemon_present", lambda: True)
         hint = setup_mod._keychain_setup_hint()
         assert "pip install secretstorage keyring" in hint
         assert "apt install gnome-keyring" not in hint
+        assert "python3-keyring" not in hint
 
     def test_the_hint_tells_the_system_python_to_use_apt(self, monkeypatch):
         self._venv(monkeypatch)
@@ -1617,3 +1621,109 @@ class TestVenvKeychain:
         monkeypatch.delenv("ONIT_ALLOW_FILE_SECRETS", raising=False)
         setup_mod.run_doctor()
         assert "gnome-keyring-daemon binary is not on PATH" in capsys.readouterr().out
+
+
+class TestVenvIsNeverExternallyManaged:
+    """A venv must never be told "use apt", and never told "backend none".
+
+    The box that produced this: ``uv pip install secretstorage keyring``
+    succeeded in ``/home/rowel/.venv``, and ``--doctor`` still printed
+    ``keyring backend none`` and ``pip usable NO (externally managed -- use
+    apt)``. Both lines were wrong. ``sysconfig.get_path("stdlib")`` from
+    inside a venv points at the *base* install, whose EXTERNALLY-MANAGED
+    marker has nothing to do with the venv; and ``get_keyring()`` returning
+    None only means discovery ran before the binding was there.
+    """
+
+    def test_pip_is_usable_inside_a_venv(self, monkeypatch):
+        monkeypatch.setattr(setup_mod, "_interpreter_is_venv", lambda: True)
+        monkeypatch.setattr(sys, "platform", "linux")
+        assert setup_mod._pip_install_usable().startswith("yes")
+
+    def test_the_system_python_still_reports_externally_managed(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(setup_mod, "_interpreter_is_venv", lambda: False)
+        monkeypatch.setattr(sys, "platform", "linux")
+        (tmp_path / "EXTERNALLY-MANAGED").write_text("")
+        monkeypatch.setattr(sysconfig, "get_path", lambda name: str(tmp_path))
+        assert "externally managed" in setup_mod._pip_install_usable()
+
+    def test_a_none_backend_is_rediscovered(self, monkeypatch):
+        """get_keyring() -> None is not the answer; discovery is re-run."""
+        sentinel = object()
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", True)
+        monkeypatch.setattr(setup_mod.keyring, "get_keyring", lambda: None)
+        monkeypatch.setattr(setup_mod, "_keyring_backend_rediscovered", lambda: sentinel)
+        assert setup_mod._keyring_backend() is sentinel
+
+    def test_rediscovery_falls_back_to_secret_service(self, monkeypatch):
+        """When init_backend finds nothing, the Secret Service backend is tried."""
+        import types
+
+        class FakeKeyring:
+            priority = 1
+
+        fake = types.ModuleType("keyring.backends.SecretService")
+        fake.Keyring = FakeKeyring
+        monkeypatch.setitem(sys.modules, "keyring.backends.SecretService", fake)
+        monkeypatch.delitem(sys.modules, "keyring.backends", raising=False)
+        # init_backend is patched to find nothing, so the fallback is what runs.
+        import keyring.core as keyring_core
+
+        monkeypatch.setattr(keyring_core, "init_backend", lambda: None)
+        backend = setup_mod._keyring_backend_rediscovered()
+        assert isinstance(backend, FakeKeyring)
+
+    def test_rediscovery_returns_none_when_the_backend_is_unusable(self, monkeypatch):
+        """A backend that raises on use is reported as no backend at all."""
+        import types
+
+        class BrokenKeyring:
+            @property
+            def priority(self):
+                raise RuntimeError("no dbus")
+
+        fake = types.ModuleType("keyring.backends.SecretService")
+        fake.Keyring = BrokenKeyring
+        monkeypatch.setitem(sys.modules, "keyring.backends.SecretService", fake)
+        monkeypatch.delitem(sys.modules, "keyring.backends", raising=False)
+        import keyring.core as keyring_core
+
+        monkeypatch.setattr(keyring_core, "init_backend", lambda: None)
+        assert setup_mod._keyring_backend_rediscovered() is None
+
+    def test_diagnosis_blames_the_daemon_when_python_is_complete(self, monkeypatch):
+        monkeypatch.setattr(setup_mod, "_interpreter_is_venv", lambda: True)
+        monkeypatch.setattr(setup_mod, "_secretstorage_importable", lambda: True)
+        monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", True)
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: None)
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSED", False)
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSIS", "")
+        monkeypatch.setattr(sys, "platform", "linux")
+        diagnosis = setup_mod._keychain_diagnosis()
+        assert "Secret Service" in diagnosis
+        assert "secretstorage' is not" not in diagnosis
+
+    def test_the_install_line_names_apt_for_the_daemon_only(self, monkeypatch):
+        monkeypatch.setattr(setup_mod, "_interpreter_is_venv", lambda: True)
+        monkeypatch.setattr(setup_mod, "_gnome_keyring_daemon_present", lambda: False)
+        line = setup_mod._keychain_install_command()
+        assert "apt install gnome-keyring" in line
+        assert "pip install secretstorage keyring" in line
+
+    def test_doctor_does_not_send_a_venv_to_apt_for_python_packages(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        monkeypatch.setattr(setup_mod, "_interpreter_is_venv", lambda: True)
+        monkeypatch.setattr(setup_mod, "_secretstorage_importable", lambda: True)
+        monkeypatch.setattr(setup_mod, "_gnome_keyring_daemon_present", lambda: False)
+        monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: False)
+        monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: None)
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSED", False)
+        monkeypatch.setattr(setup_mod, "_KEYCHAIN_DIAGNOSIS", "")
+        monkeypatch.setattr(setup_mod, "_SECRETS_PATH", tmp_path / "secrets.yaml")
+        monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1001/bus")
+        monkeypatch.delenv("ONIT_ALLOW_FILE_SECRETS", raising=False)
+        setup_mod.run_doctor()
+        out = capsys.readouterr().out
+        assert "python3-secretstorage" not in out
+        assert "apt install gnome-keyring" in out

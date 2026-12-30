@@ -47,11 +47,49 @@ _KEYRING_USABLE = False
 
 
 def _keyring_backend():
-    """The keyring backend that would serve this process, or None."""
+    """The keyring backend that would serve this process, or None.
+
+    ``keyring.get_keyring()`` answers ``None`` -- not the fail backend -- when
+    *no* backend imported, which is what a venv sees after ``pip install
+    keyring`` with no ``secretstorage`` beside it. ``None`` is not an answer
+    about the machine, though: keyring's own backend discovery may simply have
+    run before the binding was installed, or picked nothing for reasons that
+    have nothing to do with Secret Service. So when it returns None we ask
+    again through ``keyring.core.init_backend()``, which re-runs discovery, and
+    fall back to the Secret Service backend directly. Without this, a box that
+    has everything installed still reports "backend none" and the advice keeps
+    pointing at the wrong package.
+    """
     if not KEYRING_AVAILABLE:
         return None
     try:
-        return keyring.get_keyring()
+        backend = keyring.get_keyring()
+    except Exception:
+        backend = None
+    if backend is not None:
+        return backend
+    return _keyring_backend_rediscovered()
+
+
+def _keyring_backend_rediscovered():
+    """Re-run keyring's backend discovery, then try Secret Service directly."""
+    try:
+        from keyring import core as keyring_core
+
+        backend = keyring_core.init_backend()
+        if backend is not None:
+            return backend
+    except Exception:
+        pass
+    try:
+        from keyring.backends import SecretService
+
+        backend = SecretService.Keyring()
+        # Constructing is not enough: a backend with no D-Bus session builds
+        # fine and raises on first use, which is the failure this whole
+        # module exists to report before the key is typed.
+        backend.priority  # noqa: B018 - raises when the backend is unusable
+        return backend
     except Exception:
         return None
 
@@ -132,6 +170,16 @@ def _keychain_diagnosis() -> str:
                 "inside a venv)"
             )
             return _KEYCHAIN_DIAGNOSIS
+        if backend is None and sys.platform.startswith("linux"):
+            # Both packages are present and keyring still found no backend:
+            # the remaining cause is the Secret Service itself, not Python.
+            _KEYCHAIN_DIAGNOSIS = (
+                "the keyring and secretstorage packages are installed but no "
+                "Secret Service answered, so keyring has no backend to use "
+                "(the daemon is not running in this session -- see the start "
+                "command below)"
+            )
+            return _KEYCHAIN_DIAGNOSIS
     if module.endswith("keyring.backends.fail"):
         # The fail backend is chosen when no recommended backend imported.
         # On Linux that is almost always the libsecret python binding, which
@@ -189,6 +237,8 @@ def _keychain_setup_hint() -> str:
             "     This interpreter is a virtualenv, so pip is the right tool:",
             "     apt installs into /usr/lib/python3/dist-packages, which a",
             "     venv does not read, so apt would change nothing here.",
+            "     gnome-keyring-daemon is the exception -- it is a system",
+            "     binary, so apt is the only way to install it.",
         ]
     else:
         install_note = [
@@ -1919,18 +1969,23 @@ def run_doctor() -> bool:
     print()
     if _secret_service_reachable():
         print("  A Secret Service is reachable, so the fix is the Python side:")
-        print("       sudo apt install python3-secretstorage python3-keyring")
+        print(f"       {_keychain_install_command()}")
     elif os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         print("  A D-Bus session exists but no Secret Service answered on it.")
-        print("  Install and start the daemon, then re-check:")
-        print(f"       {_keychain_install_command()}")
         if not _gnome_keyring_daemon_present():
             print("  The gnome-keyring-daemon binary is not on PATH, so the")
-            print("  start command below will fail until it is installed.")
+            print("  start command below will fail until it is installed:")
+            print("       sudo apt install gnome-keyring libsecret-1-0")
+        if not _secretstorage_importable():
+            print("  The Python side is also incomplete:")
+            print(f"       {_keychain_install_command()}")
+        print("  Then start the daemon in a session and re-check:")
         print(
             "       dbus-run-session -- bash -c 'gnome-keyring-daemon --unlock"
             " --components=secrets && onit setup --doctor'"
         )
+        print("  (export KEYRING_PASSWORD first, or add --replace for an")
+        print("  empty password on a throwaway box.)")
     else:
         print("  No D-Bus session in this shell -- typical over SSH or in a")
         print("  container. The daemon needs one, so start both and run setup")
@@ -1960,9 +2015,17 @@ def _pip_install_usable() -> str:
     advice then has to be apt, which installs into the same interpreter that
     runs ``onit``. Reported by ``--doctor`` because that failure happens in a
     different shell from the one printing the hint.
+
+    A virtualenv is never externally managed, whatever the base interpreter's
+    stdlib says -- the marker lives beside the *system* stdlib, and a venv
+    does not use it. Reading it through ``sysconfig`` from inside a venv
+    reports the base install's marker, which is how a venv came to be told
+    "use apt" while apt could not reach it.
     """
     if not sys.platform.startswith("linux"):
         return "yes"
+    if _interpreter_is_venv():
+        return "yes (virtualenv)"
     try:
         stdlib = sysconfig.get_path("stdlib") or ""
     except Exception:
@@ -2008,9 +2071,17 @@ def _keychain_install_command() -> str:
     ``--system-site-packages`` never reads, so the person installs, re-runs,
     and sees the identical failure. A venv is also not externally managed, so
     pip works there -- and it is the only thing that works there.
+
+    The daemon is the exception: ``gnome-keyring-daemon`` is a system binary
+    that no Python package manager installs, so a venv still needs apt for it.
     """
     if _interpreter_is_venv():
-        return "pip install secretstorage keyring"
+        if _gnome_keyring_daemon_present():
+            return "pip install secretstorage keyring"
+        return (
+            "sudo apt install gnome-keyring libsecret-1-0"
+            "  # then: pip install secretstorage keyring"
+        )
     return "sudo apt install gnome-keyring libsecret-1-0 python3-secretstorage python3-keyring"
 
 
