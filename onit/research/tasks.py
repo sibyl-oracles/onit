@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from onit.research.bench import BenchProtocol, protocol_checksum
+from onit.research.bench import BenchProtocol
 
 TrainFn = Callable[[Path, dict[str, Any]], dict[str, Any]]
 BenchFn = Callable[[Path, dict[str, Any]], dict[str, Any]]
@@ -48,15 +48,14 @@ def register(
 
 def get_task(name: str) -> dict[str, Any]:
     if name not in REGISTRY:
-        raise KeyError(
-            f"unknown task {name!r}; registered: {sorted(REGISTRY)}"
-        )
+        raise KeyError(f"unknown task {name!r}; registered: {sorted(REGISTRY)}")
     return REGISTRY[name]
 
 
 # --------------------------------------------------------------------------
 # null task (M0 fixture)
 # --------------------------------------------------------------------------
+
 
 def _null_train(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
     import hashlib

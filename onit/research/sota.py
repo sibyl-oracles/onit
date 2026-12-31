@@ -14,9 +14,8 @@ against folklore.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from math import inf
 from typing import Any
 
 
@@ -29,14 +28,14 @@ class SotaEntry:
     """One SOTA row.  Every number carries a source; missing -> unverified."""
 
     name: str
-    params_m: float | None = None          # millions of parameters
-    rtf: float | None = None               # real-time factor (lower = faster)
-    score: float | None = None             # primary quality metric
-    metric: str | None = None              # e.g. "MOS", "UTMOS", "CMOS"
+    params_m: float | None = None  # millions of parameters
+    rtf: float | None = None  # real-time factor (lower = faster)
+    score: float | None = None  # primary quality metric
+    metric: str | None = None  # e.g. "MOS", "UTMOS", "CMOS"
     license: str | None = None
     year: int | None = None
-    source: str | None = None              # URL of the primary source
-    verified: bool = True                  # numbers seen on a primary source
+    source: str | None = None  # URL of the primary source
+    verified: bool = True  # numbers seen on a primary source
 
     def problems(self) -> list[str]:
         """Well-formedness problems for this row (empty = usable)."""
@@ -116,8 +115,8 @@ class Headroom:
 
     best_overall: SotaEntry | None = None
     best_in_constraints: SotaEntry | None = None
-    gap_score: float | None = None       # target - best_in_constraints
-    gap_rtf: float | None = None         # best_in_constraints.rtf - target rtf
+    gap_score: float | None = None  # target - best_in_constraints
+    gap_rtf: float | None = None  # best_in_constraints.rtf - target rtf
     statement: str = ""
 
     def as_dict(self) -> dict[str, Any]:
@@ -157,13 +156,17 @@ def compute_headroom(
     verified = [e for e in entries if e.verified] or list(entries)
     usable = [e for e in verified if not _hard_fail(e, metric)]
 
-    best_overall = max(usable, key=lambda e: (e.score is not None, e.score if e.score is not None else float('-inf')), default=None)
+    best_overall = max(
+        usable,
+        key=lambda e: (e.score is not None, e.score if e.score is not None else float("-inf")),
+        default=None,
+    )
 
-    in_constraints = [
-        e for e in usable if _within(e, constraints)
-    ]
-    best_in_constraints = (
-        max(in_constraints, key=lambda e: (e.score is not None, e.score if e.score is not None else float('-inf')), default=None)
+    in_constraints = [e for e in usable if _within(e, constraints)]
+    best_in_constraints = max(
+        in_constraints,
+        key=lambda e: (e.score is not None, e.score if e.score is not None else float("-inf")),
+        default=None,
     )
 
     target_value = getattr(goal, "value", None)
@@ -227,9 +230,7 @@ def _statement(
             else f"Best overall: {best_overall.name} (no comparable score)"
         )
     if best_in_constraints:
-        parts.append(
-            f"Best within constraints {constraints}: {best_in_constraints.name}"
-        )
+        parts.append(f"Best within constraints {constraints}: {best_in_constraints.name}")
         if gap_score is not None:
             if gap_score > 0:
                 parts.append(
@@ -251,9 +252,7 @@ def _statement(
     return "; ".join(parts)
 
 
-def write_sota_md(
-    entries: list[SotaEntry], headroom: Headroom, path: Path, task: str
-) -> None:
+def write_sota_md(entries: list[SotaEntry], headroom: Headroom, path: Path, task: str) -> None:
     """Write the campaign's ``sota.md``: table, headroom statement, sources."""
     lines: list[str] = [
         f"# SOTA survey: {task}",

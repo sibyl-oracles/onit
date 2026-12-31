@@ -24,7 +24,7 @@ from onit.research.spec import (
     validate_hypothesis,
 )
 from onit.research.state import CampaignState
-from onit.research.campaign import CampaignController, StopSignal, run_campaign
+from onit.research.campaign import CampaignController, run_campaign
 from onit.research import cli as research_cli
 
 pytestmark = pytest.mark.timeout(60)
@@ -315,7 +315,16 @@ class TestCli:
         p = _write_spec(tmp_path)
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
         proc = subprocess.run(
-            [sys.executable, "-m", "onit.cli", "research", "run", str(p), "--root", str(tmp_path / "camp")],
+            [
+                sys.executable,
+                "-m",
+                "onit.cli",
+                "research",
+                "run",
+                str(p),
+                "--root",
+                str(tmp_path / "camp"),
+            ],
             capture_output=True,
             text=True,
             env=env,

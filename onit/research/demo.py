@@ -45,9 +45,7 @@ def build_demo(
     demo.mkdir(parents=True, exist_ok=True)
     shutil.copy2(best_workdir / "model.pt", demo / "model.pt")
     (demo / "app.py").write_text(_APP_TEMPLATE)
-    (demo / "README.md").write_text(
-        _readme(spec_task, report)
-    )
+    (demo / "README.md").write_text(_readme(spec_task, report))
     smoke = _smoke(demo)
     (demo / "smoke.json").write_text(json.dumps(smoke, indent=2))
     if not smoke.get("ok"):
@@ -79,8 +77,7 @@ def _smoke(demo: Path) -> dict[str, Any]:
     a readable WAV of plausible duration.  This is the demo's own gate."""
     out_wav = demo / "_smoke.wav"
     proc = subprocess.run(
-        [sys.executable, str(demo / "app.py"),
-         "--text", SMOKE_SENTENCE, "--out", str(out_wav)],
+        [sys.executable, str(demo / "app.py"), "--text", SMOKE_SENTENCE, "--out", str(out_wav)],
         capture_output=True,
         text=True,
         timeout=120,
@@ -120,7 +117,7 @@ def _readme(spec_task: str, report: dict[str, Any] | None) -> str:
         "## Run",
         "",
         "```",
-        "python3 app.py --text \"hello world\" --out out.wav",
+        'python3 app.py --text "hello world" --out out.wav',
         "```",
         "",
         "Requirements: torch (the demo itself needs no other package).",

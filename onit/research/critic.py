@@ -26,9 +26,9 @@ from onit.research.spec import CampaignSpec, validate_hypothesis, SpecError
 class Hypothesis:
     """One proposed change.  Schema is fixed; the controller validates it."""
 
-    change: str          # human-readable description of the ONE variable
-    variable: str        # machine name of the variable, e.g. "lr_schedule"
-    expected_gain: float # predicted score delta, must be numeric
+    change: str  # human-readable description of the ONE variable
+    variable: str  # machine name of the variable, e.g. "lr_schedule"
+    expected_gain: float  # predicted score delta, must be numeric
     rationale: str
     how_to_measure: str  # how the frozen bench will measure it
     params: dict[str, Any]  # arguments the runner understands
@@ -62,15 +62,10 @@ def parse_hypothesis(raw: dict[str, Any], spec: CampaignSpec) -> Hypothesis:
     try:
         gain = float(raw["expected_gain"])
     except (TypeError, ValueError):
-        raise SpecError(
-            f"hypothesis.expected_gain: must be a number, got {raw['expected_gain']!r}"
-        )
+        raise SpecError(f"hypothesis.expected_gain: must be a number, got {raw['expected_gain']!r}")
     if gain != gain or gain in (float("inf"), float("-inf")):
         raise SpecError("hypothesis.expected_gain: must be finite")
-    text = " ".join(
-        str(raw.get(k, "")).lower()
-        for k in ("change", "rationale", "how_to_measure")
-    )
+    text = " ".join(str(raw.get(k, "")).lower() for k in ("change", "rationale", "how_to_measure"))
     # invariant 5 lives in spec.validate_hypothesis; run it on the proposal.
     validate_hypothesis(
         {

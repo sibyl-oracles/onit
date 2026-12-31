@@ -169,9 +169,7 @@ class CampaignSpec:
 def _parse_goal(text: Any) -> Goal:
     m = _GOAL_RE.fullmatch(str(text).strip())
     if not m:
-        raise SpecError(
-            f"target.goal: {text!r} is not a numeric goal like '>= 4.3'"
-        )
+        raise SpecError(f"target.goal: {text!r} is not a numeric goal like '>= 4.3'")
     return Goal(op=m.group(1), value=float(m.group(2)))
 
 
@@ -198,9 +196,7 @@ def validate_hypothesis(hypothesis: dict[str, Any], spec: CampaignSpec) -> None:
         if not str(hypothesis[key]).strip():
             raise SpecError(f"hypothesis.{key}: must be non-empty")
 
-    text = " ".join(
-        str(hypothesis[k]) for k in ("change", "rationale", "how_to_measure")
-    ).lower()
+    text = " ".join(str(hypothesis[k]) for k in ("change", "rationale", "how_to_measure")).lower()
     forbidden_phrases = (
         "relax the constraint",
         "relax constraints",

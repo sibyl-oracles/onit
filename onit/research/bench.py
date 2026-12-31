@@ -17,8 +17,6 @@ from __future__ import annotations
 
 import csv
 import hashlib
-import json
-import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -61,7 +59,9 @@ class BenchProtocol:
         self.score_fn = score_fn
         self.sha256 = protocol_checksum(describe)
 
-    def score(self, workdir: Path, ctx: dict[str, Any], *, expected_sha: str | None = None) -> float:
+    def score(
+        self, workdir: Path, ctx: dict[str, Any], *, expected_sha: str | None = None
+    ) -> float:
         if expected_sha and expected_sha != self.sha256:
             raise ProtocolFrozenViolation(
                 f"protocol {self.name}: checksum mismatch "
@@ -97,9 +97,7 @@ class Ledger:
         return max(rows, key=lambda r: float(r["score"]))
 
 
-def frozen_protocol_guard(
-    protocol: BenchProtocol, root: Path
-) -> str:
+def frozen_protocol_guard(protocol: BenchProtocol, root: Path) -> str:
     """Journal the protocol checksum once; thereafter require it to match.
 
     Returns the checksum.  Raises ProtocolFrozenViolation if the campaign

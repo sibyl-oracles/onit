@@ -16,17 +16,15 @@ import json
 import math
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 import yaml
 
 from onit.research.spec import CampaignSpec, Goal, SpecError
-from onit.research.campaign import CampaignController, run_campaign
+from onit.research.campaign import CampaignController
 from onit.research.critic import NullCritic, parse_hypothesis
 from onit.research.sota import (
-    SotaEntry,
     SotaError,
     compute_headroom,
     parse_sota_table,
@@ -37,7 +35,6 @@ from onit.research.bench import (
     Ledger,
     ProtocolFrozenViolation,
     frozen_protocol_guard,
-    protocol_checksum,
     report as ledger_report,
 )
 from onit.research.sandbox import SandboxLimit, run_sandboxed
@@ -100,14 +97,10 @@ class TestSotaParsing:
 
     def test_row_index_in_error(self):
         with pytest.raises(SotaError, match=r"sota\[2\]"):
-            parse_sota_table(
-                {"sota": [{"name": "a"}, {"name": "b"}, {"bad": "row"}]}
-            )
+            parse_sota_table({"sota": [{"name": "a"}, {"name": "b"}, {"bad": "row"}]})
 
     def test_unverifiable_number_marks_unverified(self):
-        entries = parse_sota_table(
-            {"sota": [{"name": "x", "params": "unverified"}]}
-        )
+        entries = parse_sota_table({"sota": [{"name": "x", "params": "unverified"}]})
         assert entries[0].params_m is None
 
 
@@ -221,7 +214,9 @@ class TestHeadroom:
         spec = CampaignSpec.from_dict(data)
         entries = parse_sota_table(data)
         h = compute_headroom(
-            entries, goal=spec.goal, metric=spec.metric,
+            entries,
+            goal=spec.goal,
+            metric=spec.metric,
             constraints=spec.constraints,
         )
         assert spec.metric == "utmos"
@@ -301,6 +296,7 @@ class TestCritic:
     def test_broken_critic_does_not_crash_the_loop(self, tmp_path):
         """A critic that raises or returns garbage is journaled, and the
         campaign continues with the runner's defaults (plan 6.2)."""
+
         class BadCritic:
             def next_hypothesis(self, state, ledger):
                 raise RuntimeError("critic exploded")
@@ -331,9 +327,7 @@ class TestSandbox:
         return p
 
     def test_normal_command_passes(self):
-        r = run_sandboxed(
-            [sys.executable, "-c", "print('ok')"], limit=self.LIMIT
-        )
+        r = run_sandboxed([sys.executable, "-c", "print('ok')"], limit=self.LIMIT)
         assert r["returncode"] == 0
         assert not r["killed"]
 
@@ -345,9 +339,7 @@ class TestSandbox:
         assert "cpu" in r["reason"] or r["returncode"] == -24
 
     def test_wall_clock_kills_runaway(self):
-        bomb = self._bomb(
-            "loopE_wall_bomb.py", "import time\nwhile True: time.sleep(0.1)\n"
-        )
+        bomb = self._bomb("loopE_wall_bomb.py", "import time\nwhile True: time.sleep(0.1)\n")
         r = run_sandboxed(
             [sys.executable, str(bomb)],
             limit=SandboxLimit(wall_clock_s=2, cpu_s=60, mem_mb=512, disk_mb=8),
@@ -367,9 +359,7 @@ class TestSandbox:
         assert r["returncode"] == 3  # child caught the EFBIG/OSError
 
     def test_spawn_failure_is_a_result_not_an_exception(self):
-        r = run_sandboxed(
-            ["/nonexistent/binary/xyz"], limit=self.LIMIT
-        )
+        r = run_sandboxed(["/nonexistent/binary/xyz"], limit=self.LIMIT)
         assert r["returncode"] == -1
         assert "spawn failed" in r["reason"]
 
@@ -388,9 +378,7 @@ class TestSandbox:
         ctrl = CampaignController(spec, tmp_path / "c")
         res = ctrl.run(max_wall_s=90)
         assert res["iteration_counter"] == 2
-        assert all(
-            it["status"] == "sandbox_killed" for it in res["iterations"]
-        )
+        assert all(it["status"] == "sandbox_killed" for it in res["iterations"])
         # best is untouched by killed iterations
         assert res["best"] is None
 
@@ -431,12 +419,11 @@ class TestFrozenBench:
 
     def test_ledger_roundtrip_and_best(self, tmp_path):
         led = Ledger(tmp_path / "ledger.csv")
-        led.append(ts=1, iteration=1, metric="m", score=0.5,
-                   protocol_sha256="a", status="ok")
-        led.append(ts=2, iteration=2, metric="m", score=0.7,
-                   protocol_sha256="a", status="ok")
-        led.append(ts=3, iteration=3, metric="m", score=0.9,
-                   protocol_sha256="a", status="sandbox_killed")
+        led.append(ts=1, iteration=1, metric="m", score=0.5, protocol_sha256="a", status="ok")
+        led.append(ts=2, iteration=2, metric="m", score=0.7, protocol_sha256="a", status="ok")
+        led.append(
+            ts=3, iteration=3, metric="m", score=0.9, protocol_sha256="a", status="sandbox_killed"
+        )
         rows = led.rows()
         assert len(rows) == 3
         best = led.best("m")
@@ -463,7 +450,8 @@ class TestFrozenBench:
 class TestDemo:
     def _campaign(self, tmp_path, iters=2):
         spec = _spec(
-            id="demo-test", task="tts-tiny",
+            id="demo-test",
+            task="tts-tiny",
             target={"metric": "score", "goal": ">= 0.9"},
             budget={"max_iterations": iters},
         )
@@ -476,7 +464,8 @@ class TestDemo:
 
         ctrl, res = self._campaign(tmp_path)
         demo = build_demo(
-            tmp_path / "c", spec_task="tts-tiny",
+            tmp_path / "c",
+            spec_task="tts-tiny",
             report={"best": res["best"]},
         )
         assert demo is not None
@@ -492,9 +481,17 @@ class TestDemo:
         demo = build_demo(tmp_path / "c", spec_task="tts-tiny")
         out = demo / "manual.wav"
         r = subprocess.run(
-            [sys.executable, str(demo / "app.py"),
-             "--text", "onit built this demo", "--out", str(out)],
-            capture_output=True, text=True, timeout=60,
+            [
+                sys.executable,
+                str(demo / "app.py"),
+                "--text",
+                "onit built this demo",
+                "--out",
+                str(out),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
         )
         assert r.returncode == 0, r.stderr
         assert out.exists() and out.stat().st_size > 1000
@@ -509,8 +506,7 @@ class TestDemo:
         from onit.research.demo import build_demo
 
         ctrl, res = self._campaign(tmp_path)
-        demo = build_demo(tmp_path / "c", spec_task="tts-tiny",
-                          report={"best": res["best"]})
+        demo = build_demo(tmp_path / "c", spec_task="tts-tiny", report={"best": res["best"]})
         text = (demo / "README.md").read_text()
         assert "not a human MOS" in text
         assert "not a SOTA claim" in text
@@ -571,7 +567,8 @@ class TestCampaignE2E:
 
     def _spec(self, **over):
         return _spec(
-            id="m6-e2e", task="tts-tiny",
+            id="m6-e2e",
+            task="tts-tiny",
             target={"metric": "score", "goal": ">= 0.80"},
             constraints={"params": "< 10M", "rtf": "< 1.0"},
             budget={"max_iterations": 3},
@@ -612,7 +609,8 @@ class TestCampaignE2E:
 
     def test_target_met_stops_early(self, tmp_path):
         spec = _spec(
-            id="m6-target", task="tts-tiny",
+            id="m6-target",
+            task="tts-tiny",
             target={"metric": "score", "goal": ">= 0.5"},
             constraints={"params": "< 10M", "rtf": "< 1.0"},
             budget={"max_iterations": 10},
@@ -626,7 +624,8 @@ class TestCampaignE2E:
         """A spec whose constraint the model cannot meet must fail loudly,
         not silently publish a score that breaks the constraint."""
         spec = _spec(
-            id="m6-violation", task="tts-tiny",
+            id="m6-violation",
+            task="tts-tiny",
             target={"metric": "score", "goal": ">= 0.5"},
             constraints={"params": "< 0.000001M"},  # impossible: model > 0
             budget={"max_iterations": 2},
@@ -636,17 +635,32 @@ class TestCampaignE2E:
 
     def test_run_campaign_via_subprocess_cli(self, tmp_path):
         spec_path = tmp_path / "campaign.yaml"
-        spec_path.write_text(yaml.safe_dump(_spec_dict(
-            id="m6-cli", task="tts-tiny",
-            target={"metric": "score", "goal": ">= 0.5"},
-            constraints={"params": "< 10M", "rtf": "< 1.0"},
-            budget={"max_iterations": 2},
-        )))
+        spec_path.write_text(
+            yaml.safe_dump(
+                _spec_dict(
+                    id="m6-cli",
+                    task="tts-tiny",
+                    target={"metric": "score", "goal": ">= 0.5"},
+                    constraints={"params": "< 10M", "rtf": "< 1.0"},
+                    budget={"max_iterations": 2},
+                )
+            )
+        )
         root = tmp_path / "root"
         r = subprocess.run(
-            [sys.executable, "-m", "onit.cli", "research", "run",
-             str(spec_path), "--root", str(root)],
-            capture_output=True, text=True, timeout=110,
+            [
+                sys.executable,
+                "-m",
+                "onit.cli",
+                "research",
+                "run",
+                str(spec_path),
+                "--root",
+                str(root),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=110,
         )
         assert r.returncode == 0, r.stderr
         out = json.loads(r.stdout)
@@ -663,6 +677,7 @@ class TestCampaignE2E:
 
         args = type("A", (), {"root": str(root)})()
         import io, contextlib
+
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = research_cli.execute(

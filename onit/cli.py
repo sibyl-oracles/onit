@@ -1346,6 +1346,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # research (Loop E): autonomous research campaign controller
     from onit.research.cli import register as register_research
+
     register_research(subparsers)
 
     # doctor: run the live self-check battery from the shell, no session needed

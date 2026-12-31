@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from onit.research.runner import bench_null, train_null
-from onit.research.spec import CampaignSpec, validate_hypothesis
+from onit.research.spec import CampaignSpec
 from onit.research.state import CampaignState
 
 
@@ -293,7 +293,11 @@ class CampaignController:
                     status="sandbox_killed",
                     metrics={"reason": result["reason"]},
                 )
-                st.journal("sandbox_kill", n=n, **{k: result[k] for k in ("returncode", "killed", "reason")})
+                st.journal(
+                    "sandbox_kill",
+                    n=n,
+                    **{k: result[k] for k in ("returncode", "killed", "reason")},
+                )
                 if envelope.get("stop_on_kill"):
                     raise StopSignal(f"sandbox: {result['reason']}")
                 return n
@@ -307,21 +311,15 @@ class CampaignController:
             try:
                 detail = self.task["bench"](workdir, bench_ctx)
                 metrics = {
-                    k: detail[k]
-                    for k in ("params_m", "rtf", "quality", "held_ce")
-                    if k in detail
+                    k: detail[k] for k in ("params_m", "rtf", "quality", "held_ce") if k in detail
                 }
                 # Constraint check (plan 6.5): a hard-constraint violation is
                 # journaled and the iteration is failed regardless of score.
                 violated = self._constraint_violations(metrics)
                 if violated:
-                    st.finish_iteration(
-                        n, score, status="constraint_violation", metrics=metrics
-                    )
+                    st.finish_iteration(n, score, status="constraint_violation", metrics=metrics)
                     self._ledger_append(n, score, status="constraint_violation", **metrics)
-                    raise StopSignal(
-                        f"hard constraint violated: {', '.join(violated)}"
-                    )
+                    raise StopSignal(f"hard constraint violated: {', '.join(violated)}")
             except StopSignal:
                 raise
             except Exception:
@@ -351,7 +349,7 @@ class CampaignController:
             self.state.set_status("target_met", f"best={best['score']:.4f}")
             raise StopSignal("target met (recovered from state)")
 
-        window = scores[-rules.plateau_window:]
+        window = scores[-rules.plateau_window :]
         if (
             len(scores) >= rules.plateau_window
             and max(window) - min(window) < 1e-9
@@ -364,8 +362,12 @@ class CampaignController:
             raise StopSignal(f"plateau: {rules.plateau_window} flat iterations")
 
         if len(scores) >= rules.regression_patience:
-            tail = scores[-rules.regression_patience:]
-            best_before = max(scores[:-rules.regression_patience]) if scores[:-rules.regression_patience] else None
+            tail = scores[-rules.regression_patience :]
+            best_before = (
+                max(scores[: -rules.regression_patience])
+                if scores[: -rules.regression_patience]
+                else None
+            )
             if best_before is not None and all(s < best_before for s in tail):
                 self.state.set_status(
                     "paused",

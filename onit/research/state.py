@@ -86,9 +86,7 @@ class CampaignState:
     ) -> None:
         entry = self.data["iterations"][-1]
         assert entry["n"] == n
-        entry.update(
-            {"score": score, "status": status, "metrics": metrics or {}}
-        )
+        entry.update({"score": score, "status": status, "metrics": metrics or {}})
         import math
 
         best = self.data["best"]

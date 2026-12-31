@@ -14,9 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -31,9 +29,7 @@ def train_null(workdir: Path, seed: int, gpu_hours: float = 0.01) -> float:
     time.sleep(0.01)  # simulate a little work
     digest = hashlib.sha256(f"artifact-{seed}".encode()).hexdigest()
     (workdir / "artifact.bin").write_text(digest)
-    (workdir / "artifact.meta.json").write_text(
-        json.dumps({"seed": seed, "gpu_hours": gpu_hours})
-    )
+    (workdir / "artifact.meta.json").write_text(json.dumps({"seed": seed, "gpu_hours": gpu_hours}))
     return gpu_hours
 
 
@@ -86,9 +82,7 @@ def run_subprocess(
     }
 
 
-def budget_enforcer(
-    spend: dict[str, float], budget_gpu_hours: float | None
-) -> Callable[[], bool]:
+def budget_enforcer(spend: dict[str, float], budget_gpu_hours: float | None) -> Callable[[], bool]:
     """Return a callable that reports whether the budget is exhausted."""
     if budget_gpu_hours is None:
         return lambda: False
