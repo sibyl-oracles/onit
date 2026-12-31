@@ -54,16 +54,23 @@ class StopRules:
     on_target: bool = True
     plateau_window: int = 5  # consecutive iterations with no improvement
     regression_patience: int = 3  # consecutive regressions -> pause + report
+    # Consecutive hard-constraint violations before the campaign pauses.
+    # 0 (default) = never stop on violations: each violating iteration is
+    # journaled as feedback and the critic must steer away from it; the
+    # campaign runs until budget, plateau or regression stops it.
+    constraint_patience: int = 0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "StopRules":
         data = data or {}
         plateau = data.get("on_plateau") or {}
         regression = data.get("on_regression") or {}
+        constraint = data.get("on_constraint_violation") or {}
         return cls(
             on_target=bool(data.get("on_target", True)),
             plateau_window=int(plateau.get("window", 5)),
             regression_patience=int(regression.get("patience", 3)),
+            constraint_patience=int(constraint.get("patience", 0)),
         )
 
 
@@ -152,6 +159,8 @@ class CampaignSpec:
             raise SpecError("stop.on_plateau.window: must be >= 1")
         if spec.stop.regression_patience < 1:
             raise SpecError("stop.on_regression.patience: must be >= 1")
+        if spec.stop.constraint_patience < 0:
+            raise SpecError("stop.on_constraint_violation.patience: must be >= 0")
         return spec
 
     @classmethod

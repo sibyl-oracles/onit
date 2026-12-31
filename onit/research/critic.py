@@ -105,18 +105,52 @@ class NullCritic:
         ("quantization", "int8 weight-only QAT", 0.00),
     ]
 
+    # Levers keyed to constraint metrics (M10).  When an iteration violates
+    # e.g. utmos/wer, the next proposal prefers one of these so the search
+    # steers back inside the feasible region instead of rotating blindly.
+    VIOLATION_LEVERS = [
+        ("quality_loss", "switch loss to a perceptual/UTMOS-aligned objective", 0.08),
+        ("wer_augment", "add spec-augment + stronger ASR-style regularization", 0.06),
+        ("distillation", "add Kokoro-82M teacher KD loss", 0.05),
+        ("depth", "reduce layers, widen channels", 0.01),
+    ]
+
     def __init__(self, spec: CampaignSpec, rotation: list[tuple[str, str, float]] | None = None):
         self.spec = spec
         self.rotation = rotation or list(self.ROTATION)
 
     def next_hypothesis(self, state: Any, ledger: Any) -> dict[str, Any]:
         n = state.data["iteration_counter"]
-        variable, change, gain = self.rotation[n % len(self.rotation)]
+        # M10: when the controller marks a constraint as violated, prefer a
+        # lever that plausibly attacks it instead of blind rotation.  The
+        # lever is still ONE variable (invariant 1) and the constraints are
+        # not relaxed (invariant 5) -- only the proposal order changes.
+        violated = []
+        try:
+            prev = state.data["iterations"][-1]
+            if prev.get("status") == "constraint_violation" and prev.get("metrics"):
+                violated = sorted(prev["metrics"])
+        except (IndexError, KeyError, TypeError):
+            violated = []
+        if violated:
+            for variable, change, gain in self.VIOLATION_LEVERS:
+                if not any(v in variable or variable in v for v in violated):
+                    continue
+                break
+            else:
+                variable, change, gain = self.rotation[n % len(self.rotation)]
+        else:
+            variable, change, gain = self.rotation[n % len(self.rotation)]
+        reason = (
+            f"rule table: {variable} targets the violated constraint"
+            if violated
+            else f"rule table: {variable} is the next untried lever"
+        )
         return {
             "change": f"iteration {n + 1}: {change} ({variable})",
             "variable": variable,
             "expected_gain": gain,
-            "rationale": f"rule table: {variable} is the next untried lever",
+            "rationale": reason,
             "cost": "low",
             "risk_of_regression": "low",
             "how_to_measure": f"frozen bench {self.spec.metric}",

@@ -59,6 +59,15 @@ class CampaignController:
         from onit.research.critic import NullCritic
 
         self.critic = critic or NullCritic(spec)
+        # Consecutive hard-constraint-violating iterations (M10).  A
+        # violation is feedback for the critic, not a fatal stop: the loop
+        # keeps searching until the budget/plateau/regression rules stop it,
+        # or `stop.on_constraint_violation.patience` (default 0 = never)
+        # violations land back to back.
+        self._violation_streak = 0
+        # Metrics violated by the last measured iteration; the critic reads
+        # this to aim its next hypothesis at the failing constraint.
+        self._critic_violation: list[str] = []
         # Frozen bench + ledger (M4).  Created lazily on first step so a
         # campaign that is only introspected does not touch the disk.
         self._protocol = None
@@ -265,10 +274,13 @@ class CampaignController:
                     self.state.set_status("paused", "wall clock guard (controller)")
                     break
         except StopSignal as stop:
-            # A hard-constraint violation is not a graceful stop: it means the
-            # experiment as run broke the spec.  Re-raise so the caller sees
-            # it (the plan: hard constraints are never silently relaxed); the
-            # iteration and the reason are already journaled.
+            # With the default constraint_patience=0 a hard-constraint
+            # violation never reaches here as a fatal stop: step() journals
+            # it as feedback and keeps the loop alive (M10).  It only becomes
+            # a StopSignal when an explicit patience budget is exhausted, and
+            # then it is re-raised so the caller sees it (the plan: hard
+            # constraints are never silently relaxed); the iteration and the
+            # reason are already journaled.
             if "hard constraint violated" in stop.reason:
                 self._emit("stop", status="hard_constraint_violation", reason=stop.reason)
                 raise
@@ -308,9 +320,21 @@ class CampaignController:
         hypothesis = None
         try:
             raw = self.critic.next_hypothesis(st, self.ledger)
+            if self._critic_violation and hasattr(raw, "get"):
+                raw = dict(raw)
+                raw.setdefault("params", {})
+                if isinstance(raw["params"], dict):
+                    raw["params"] = dict(raw["params"])
+                    raw["params"]["violated"] = list(self._critic_violation)
+                raw["rationale"] = (
+                    f"{raw.get('rationale', '')} [prior iteration violated: "
+                    f"{', '.join(self._critic_violation)} -- steer to fix it]"
+                ).strip()
             hypothesis = self._validated_hypothesis(raw)
         except Exception as exc:  # SpecError or a broken critic
             st.journal("hypothesis_rejected", error=str(exc))
+        finally:
+            self._critic_violation = []
         if hypothesis is not None:
             st.journal("hypothesis", n=n, **hypothesis.as_dict())
 
@@ -374,8 +398,11 @@ class CampaignController:
                 }
                 # Constraint check (plan 6.5): a hard-constraint violation is
                 # journaled and the iteration is failed regardless of score.
+                # M10: a violation is *feedback*, not a stop signal -- the
+                # streak counter decides whether the campaign may continue.
                 violated = self._constraint_violations(metrics)
                 if violated:
+                    reason = f"hard constraint violated: {', '.join(violated)}"
                     self._emit(
                         "iteration_end",
                         iteration=n,
@@ -385,7 +412,29 @@ class CampaignController:
                     )
                     st.finish_iteration(n, score, status="constraint_violation", metrics=metrics)
                     self._ledger_append(n, score, status="constraint_violation", **metrics)
-                    raise StopSignal(f"hard constraint violated: {', '.join(violated)}")
+                    self._violation_streak += 1
+                    patience = self.spec.stop.constraint_patience
+                    if patience and self._violation_streak >= patience:
+                        self.state.set_status(
+                            "paused",
+                            f"{self._violation_streak} consecutive constraint violations",
+                        )
+                        raise StopSignal(reason)
+                    st.journal(
+                        "constraint_violation_feedback",
+                        n=n,
+                        streak=self._violation_streak,
+                        patience=patience,
+                        reason=reason,
+                    )
+                    # Steer the critic at the violated metrics before the
+                    # next hypothesis is chosen (invariant 5 intact: the
+                    # constraints themselves are never relaxed).
+                    self._critic_violation = list(violated)
+                    return n
+                # Non-violating iteration: reset the consecutive-violation
+                # streak -- patience counts *consecutive* violations only.
+                self._violation_streak = 0
             except StopSignal:
                 raise
             except Exception:

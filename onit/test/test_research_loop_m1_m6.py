@@ -649,8 +649,10 @@ class TestCampaignE2E:
         assert res["iteration_counter"] < 10
 
     def test_constraint_violation_fails_the_iteration(self, tmp_path):
-        """A spec whose constraint the model cannot meet must fail loudly,
-        not silently publish a score that breaks the constraint."""
+        """M10 (default patience=0): a constraint violation is journaled as
+        feedback and the loop keeps searching -- it does NOT crash the
+        campaign.  The iteration is marked constraint_violation and the
+        campaign runs to its budget."""
         spec = _spec(
             id="m6-violation",
             task="tts-tiny",
@@ -658,8 +660,34 @@ class TestCampaignE2E:
             constraints={"params": "< 0.000001M"},  # impossible: model > 0
             budget={"max_iterations": 2},
         )
+        res = CampaignController(spec, tmp_path / "c").run(max_wall_s=100)
+        assert res["status"] == "stopped"  # budget stop, not a crash
+        assert res["iteration_counter"] == 2
+        statuses = [it["status"] for it in res["iterations"]]
+        assert statuses == ["constraint_violation", "constraint_violation"]
+        # The critic steering hint was journaled for each violation.
+        journal = (tmp_path / "c" / "journal.jsonl").read_text()
+        assert journal.count("constraint_violation_feedback") == 2
+
+    def test_constraint_patience_exhausted_pauses(self, tmp_path):
+        """An explicit on_constraint_violation.patience pauses the campaign
+        after that many *consecutive* violations, with the reason named."""
+        spec = _spec(
+            id="m6-patience",
+            task="tts-tiny",
+            target={"metric": "score", "goal": ">= 0.5"},
+            constraints={"params": "< 0.000001M"},
+            budget={"max_iterations": 10},
+            stop={"on_constraint_violation": {"patience": 2}},
+        )
         with pytest.raises(Exception, match="hard constraint violated"):
             CampaignController(spec, tmp_path / "c").run(max_wall_s=100)
+        state = json.loads((tmp_path / "c" / "state.json").read_text())
+        assert state["status"] == "paused"
+        journal = (tmp_path / "c" / "journal.jsonl").read_text()
+        assert "2 consecutive constraint violations" in journal
+        # Only 2 iterations ran: patience fired before the budget of 10.
+        assert state["iteration_counter"] == 2
 
     def test_run_campaign_via_subprocess_cli(self, tmp_path):
         spec_path = tmp_path / "campaign.yaml"
