@@ -12,8 +12,8 @@
 
 ## Budget
 
-- max_iterations: 103 (used 4)
-- spend: {'gpu_hours': 0.000118, 'usd': 0.0, 'wall_s': 8.161600292980438}
+- max_iterations: 103 (used 5)
+- spend: {'gpu_hours': 0.000156, 'usd': 0.0, 'wall_s': 12.306485750974389}
 - budget extensions granted: 1
 
 ## Current best
@@ -29,6 +29,7 @@ Each hypothesis the loop tried and its measured outcome.
 | 1 | baseline_completion | Initialize the tiny TTS model with a stronger prior: raise embedding width and train longer only if params budget allows—otherwise first run baseline to completion to get a signal | 0.798759 | constraint_violation |
 | 2 | lr | iteration 3: lower learning rate (1e-3 -> 3e-4) (lr) | 0.703418 | constraint_violation |
 | 3 | params_cap | Flag campaign unreachable: the params cap of 1e-6 M (i.e. 1 non-embedding parameter) cannot produce any TTS model; iter 1/2 used ~39,200 params and were scored 0 and must remain so. | 0.702377 | constraint_violation |
+| 4 | params_cap | Enforce the actual constraint: cut model size ~40x to <=1000 params (tiny vocab/hidden dims) while restoring lr to 1e-3 | 0.794299 | constraint_violation |
 
 ## Budget decisions
 
