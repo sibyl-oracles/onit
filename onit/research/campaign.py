@@ -67,10 +67,17 @@ class CampaignController:
         self._bench_injected = bench_fn
         self._train = train_fn or self._train_default
         self._bench = bench_fn or self._bench_default
-        # Critic (M2): deterministic rule table unless one is injected.
-        from onit.research.critic import NullCritic
+        # Critic (M2, M19): the LLM design agent when a model endpoint is
+        # reachable (it reads the real experiment history and reasons about
+        # what to try next); the deterministic rule table otherwise.  Both
+        # are validated identically by the controller -- an injected critic
+        # still wins outright for tests.
+        if critic is not None:
+            self.critic = critic
+        else:
+            from onit.research.critic import make_default_critic
 
-        self.critic = critic or NullCritic(spec)
+            self.critic = make_default_critic(spec, root=self.root)
         # Consecutive hard-constraint-violating iterations (M10).  A
         # violation is feedback for the critic, not a fatal stop: the loop
         # keeps searching until the budget/plateau/regression rules stop it,

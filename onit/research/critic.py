@@ -16,8 +16,10 @@ the difference, which is the point.
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable, Awaitable
 
 from onit.research.spec import CampaignSpec, validate_hypothesis, SpecError
 
@@ -226,3 +228,214 @@ class NullCritic:
             "how_to_measure": f"frozen bench {self.spec.metric}",
             "params": proposal_params,
         }
+
+
+# ---------------------------------------------------------------------------
+# M19: the LLM critic -- the loop's actual researcher
+# ---------------------------------------------------------------------------
+# The NullCritic rule table can only walk a fixed lever list; it cannot look
+# at ten flat iterations of proxy scores and conclude "the scorer is a proxy
+# no knob can move -- say so instead of re-rolling epochs".  The LLM critic
+# is the design agent the M2 docstring always promised: it reads the real
+# experiment history (iterations, metrics, hypothesis outcomes, dep proxy
+# flags) and reasons about what to try next or why the goal is unreachable.
+#
+# Invariants are unchanged and still enforced by the controller:
+#   - one variable per iteration (invariant 1, schema + controller);
+#   - the frozen bench scores (invariant 2, the critic never sees a score
+#     it produced);
+#   - constraints/metric are never relaxed (invariant 5,
+#     spec.validate_hypothesis rejects any such proposal).
+# A malformed, schema-violating or invariant-violating reply is rejected by
+# the controller exactly like a bad NullCritic proposal, and the loop falls
+# back to the rule table rather than crashing.
+
+
+def _fmt_iteration(it: dict[str, Any]) -> str:
+    metrics = it.get("metrics") or {}
+    mtxt = ", ".join(f"{k}={v}" for k, v in sorted(metrics.items())) or "-"
+    score = it.get("score")
+    score_txt = f"{score:.4f}" if isinstance(score, (int, float)) else "-"
+    return (
+        f"  iter {it.get('n')}: score={score_txt} status={it.get('status', '-')}"
+        f" | metrics: {mtxt} | change: {str(it.get('change', ''))[:100]}"
+    )
+
+
+def _dep_proxy_notes(root: Any) -> list[str]:
+    """Read deps.json: which metrics are proxy-scored and which scorers failed."""
+    try:
+        depjson = root / "deps.json"
+        data = json.loads(depjson.read_text())
+    except Exception:
+        return []
+    notes = []
+    failed = data.get("failed") or []
+    if failed:
+        notes.append(
+            f"real scorers FAILED to install: {', '.join(failed)}"
+            " -- the matching metrics are journaled PROXIES the knobs"
+            " may be unable to move; say so in the rationale instead of"
+            " re-rolling knobs that cannot affect a proxy."
+        )
+    for meaning in data.get("proxies") or []:
+        notes.append(f"proxy metric: {meaning}")
+    return notes
+
+
+class LLMCritic:
+    """The loop's design agent: an LLM that reads the experiment history.
+
+    ``ask`` is the standard ``ask(messages) -> str`` callable every loop in
+    this codebase takes (onit.learn.llm.make_ask) -- no tools, so the critic
+    can think but not act.  On any LLM failure (network, malformed JSON,
+    schema violation) the critic falls back to the deterministic NullCritic
+    rule table so the loop never stalls on its idea source.
+    """
+
+    def __init__(
+        self,
+        spec: CampaignSpec,
+        ask: Callable[[list], Awaitable[str]] | None = None,
+        root: Any = None,
+    ) -> None:
+        self.spec = spec
+        self.ask = ask
+        self.root = root
+        self.fallback = NullCritic(spec)
+        self.last_error: str | None = None
+
+    # -- context ------------------------------------------------------------
+    def _context(self, state: Any, ledger: Any) -> list[dict[str, str]]:
+        st = state.data
+        iters = st.get("iterations", [])[-12:]
+        best = st.get("best")
+        lines: list[str] = [
+            f"Campaign: {self.spec.id}  task: {self.spec.task}",
+            f"Target metric: {self.spec.metric} {self.spec.goal.op} {self.spec.goal.value}"
+            f"  (current iteration count: {st.get('iteration_counter', 0)})",
+        ]
+        if best:
+            lines.append(
+                f"Best {self.spec.metric} so far: {best['score']} (iter {best['iteration']})"
+            )
+        lines += ["", "Constraints (never relax these):"]
+        for key, text in sorted(self.spec.constraints.items()):
+            lines.append(f"  {key}: {text}")
+        lines += ["", "Recent iterations (most recent last):"]
+        for it in iters:
+            lines.append(_fmt_iteration(it))
+        tried = self.fallback._tried_pairs(state)
+        if tried:
+            lines += [
+                "",
+                "Levers already tried (do NOT re-propose the same (variable, params)):",
+            ]
+            for variable, params in sorted(tried):
+                lines.append(f"  {variable}: {dict(params)}")
+        proxy_notes = _dep_proxy_notes(self.root) if self.root is not None else []
+        if proxy_notes:
+            lines += ["", "Dependency status:"] + [f"  {n}" for n in proxy_notes]
+        lines += [
+            "",
+            "Task: analyze WHY the metric is where it is (is a lever exhausted?"
+            " is the scorer a proxy the knobs cannot move? did training"
+            " regress?), then propose the next ONE change. If you have"
+            " exhausted the plausible levers or the goal is unreachable under"
+            " the current scoring, say that plainly in the rationale.",
+            "",
+            "Reply with ONLY a JSON object, no prose outside it:",
+            '{"change": "<one-line description of the ONE change>",',
+            ' "variable": "<machine name, e.g. epochs|hidden|lr|...>",',
+            ' "expected_gain": <number>,',
+            ' "rationale": "<your analysis of the history and why this>",',
+            ' "how_to_measure": "<how the frozen bench measures it>",',
+            ' "params": {"<trainer knob>": <value>}',
+            "}",
+        ]
+        return [
+            {
+                "role": "system",
+                "content": (
+                    "You are the research strategist of an automated ML research"
+                    " loop. You analyze experiment history and propose the next"
+                    " single experiment. Be concrete and honest about proxy"
+                    " metrics and exhausted levers. Reply with JSON only."
+                ),
+            },
+            {"role": "user", "content": "\n".join(lines)},
+        ]
+
+    # -- reply parsing -------------------------------------------------------
+    @staticmethod
+    def _extract_json(text: str) -> dict[str, Any] | None:
+        """Pull the JSON object out of an LLM reply (tolerates code fences)."""
+        if not text:
+            return None
+        candidates = []
+        fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+        if fence:
+            candidates.append(fence.group(1))
+        brace = re.search(r"\{.*\}", text, re.DOTALL)
+        if brace:
+            candidates.append(brace.group(0))
+        candidates.append(text.strip())
+        for cand in candidates:
+            try:
+                data = json.loads(cand)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if isinstance(data, dict):
+                return data
+        return None
+
+    def _sync_ask(self) -> str:
+        """Run the async ask from the worker thread the loop runs on."""
+        import asyncio
+
+        assert self.ask is not None
+        return asyncio.run(self.ask(self._last_messages))
+
+    # -- the critic interface ------------------------------------------------
+    def next_hypothesis(self, state: Any, ledger: Any) -> dict[str, Any]:
+        self._last_messages = self._context(state, ledger)
+        if self.ask is not None:
+            try:
+                text = self._sync_ask()
+                raw = self._extract_json(text)
+                if raw is not None:
+                    self.last_error = None
+                    return raw
+                self.last_error = "llm reply contained no JSON object"
+            except Exception as exc:  # network, timeout, cancelled loop
+                self.last_error = f"llm ask failed: {exc}"
+        # Fallback: the deterministic rule table, unchanged (M18 dedup).
+        return self.fallback.next_hypothesis(state, ledger)
+
+
+def _default_ask():
+    """Build the ask() the LLM critic uses; a test monkeypatch seam."""
+    from onit.setup import _load_config
+    from onit.learn.llm import make_ask
+    import asyncio
+
+    return asyncio.run(make_ask(_load_config()))
+
+
+def make_default_critic(spec: CampaignSpec, root: Any = None) -> NullCritic | LLMCritic:
+    """The critic the controller runs with: LLM when one is reachable.
+
+    Called once at controller construction, on the worker thread the loop
+    runs on (asyncio.to_thread in the UI layer), so the one-time
+    ``asyncio.run`` endpoint resolution is legal here.  If the model
+    endpoint cannot be reached or no config exists, the loop runs on the
+    deterministic rule table -- a campaign never fails to start because its
+    idea source is offline.
+    """
+    try:
+        ask = _default_ask()
+        if ask is not None:
+            return LLMCritic(spec, ask=ask, root=root)
+    except Exception:
+        pass
+    return NullCritic(spec)
