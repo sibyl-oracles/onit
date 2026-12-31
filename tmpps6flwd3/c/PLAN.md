@@ -12,7 +12,7 @@
 
 ## Budget
 
-- max_iterations: 103 (used 3)
+- max_iterations: 103 (used 4)
 - spend: {'gpu_hours': 0.000118, 'usd': 0.0, 'wall_s': 8.161600292980438}
 - budget extensions granted: 1
 
@@ -38,4 +38,4 @@ Each hypothesis the loop tried and its measured outcome.
 
 ## Next recommended step
 
-- iteration 3 violated hard constraints (see metrics in the report); the next hypothesis steers back into the feasible region.
+- continue the loop: next hypothesis per the critic, keeping the one-variable invariant.
