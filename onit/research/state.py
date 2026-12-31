@@ -158,6 +158,8 @@ class CampaignState:
 
     def set_status(self, status: str, reason: str = "") -> None:
         self.data["status"] = status
+        if reason:
+            self.data["reason"] = reason
         self.save()
         self.journal("status", status=status, reason=reason)
 

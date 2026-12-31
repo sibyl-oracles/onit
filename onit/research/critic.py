@@ -422,6 +422,261 @@ def _default_ask():
     return asyncio.run(make_ask(_load_config()))
 
 
+# -- M21: the budget decision ---------------------------------------------
+#
+# Budget exhaustion is a strategy question, not a stop condition.  A PhD
+# student whose advisor says "you've run your 200 experiments" does not walk
+# out: they go back to the lab and ask for more time with a better plan.
+# The critics implement that: ``decide_on_budget`` returns either an
+# extension (a budget grant plus the reasoning) or a conclusion (a final
+# recommendation, which becomes the campaign's terminal state).
+#
+# The deterministic fallback is intentionally cheap: extend a bounded number
+# of times with a fresh lever rotation, then conclude -- so an offline
+# campaign still behaves like a researcher instead of dying at the ceiling.
+
+BUDGET_EXTENSION_GRANT = 100  # extra iterations per extension
+BUDGET_MAX_EXTENSIONS = 3  # a bounded loop, not an infinite one
+
+
+@dataclass
+class BudgetDecision:
+    """What the critic says when the iteration budget runs out."""
+
+    action: str  # "extend" | "conclude"
+    extension: int = 0  # extra iterations granted (action == extend)
+    reasoning: str = ""  # why, for the journal and PLAN.md
+    next_strategy: str = ""  # the new plan of attack (action == extend)
+    recommendation: str = ""  # the final write-up (action == conclude)
+
+
+class CriticBudgetProtocol:
+    """Mixin-style helpers both critics share for budget decisions."""
+
+    def _state_history(self, state: Any) -> list[dict[str, Any]]:
+        iters: list[dict[str, Any]] = []
+        try:
+            iters = list(state.data.get("iterations", []))
+        except Exception:
+            iters = []
+        return iters
+
+    def _best_summary(self, state: Any) -> str:
+        best = None
+        try:
+            best = state.data.get("best")
+        except Exception:
+            best = None
+        if not best:
+            return "no improving iteration yet"
+        return f"best score {best.get('score'):.4f} at iteration {best.get('iteration')}"
+
+
+class NullCriticBudget(CriticBudgetProtocol):
+    """Deterministic budget decision (M21): extend, then conclude.
+
+    The rule table extends only when the recent tail shows signal (scores
+    still varying).  Extending a flat campaign is not a strategy -- it is
+    more of the same -- so a flat tail concludes immediately with the
+    honest write-up.  That is also what keeps the M11/M12 loop fixtures
+    (identical null-bench scores) from turning into 300-iteration grinds.
+    """
+
+    # How many tail scores to inspect for signal.
+    TAIL_WINDOW = 6
+    # A tail this flat (all scores within eps) has nothing left to explore.
+    FLAT_EPS = 1e-9
+
+    def __init__(self, spec: CampaignSpec | None = None) -> None:
+        # Own rotation: reversing it on extension is the "new strategy" an
+        # offline campaign can still manage without an LLM.
+        self.spec = spec
+        self.rotation: list[tuple[str, str, float]] = list(NullCritic.ROTATION)
+
+    def _tail_has_signal(self, state: Any) -> bool:
+        iters = self._state_history(state)
+        tail = [
+            it.get("score")
+            for it in iters[-self.TAIL_WINDOW :]
+            if it.get("score") is not None
+        ]
+        if len(tail) < 2:
+            return True  # too little history: give it the benefit of the doubt
+        return max(tail) - min(tail) > self.FLAT_EPS
+
+    def decide_on_budget(
+        self,
+        state: Any,
+        extension_count: int,
+        spec: CampaignSpec,
+    ) -> BudgetDecision:
+        iters = self._state_history(state)
+        if not self._tail_has_signal(state):
+            return BudgetDecision(
+                action="conclude",
+                reasoning=(
+                    f"rule table: the last {self.TAIL_WINDOW} iterations measured"
+                    f" identical scores -- {self._best_summary(state)}; more"
+                    " iterations of the same levers cannot move a flat metric"
+                ),
+                recommendation=(
+                    f"Best score {self._best_summary(state)} after"
+                    f" {len(iters)} iterations. The recent scores are flat, so"
+                    " the current strategy is exhausted: change the approach"
+                    " (architecture, data, or a revised target) before spending"
+                    " more compute."
+                ),
+            )
+        if extension_count < BUDGET_MAX_EXTENSIONS:
+            # A fresh rotation means the extension actually explores, not
+            # re-walks the levers the journal already tried (M18).
+            self.rotation = list(reversed(self.rotation))
+            return BudgetDecision(
+                action="extend",
+                extension=BUDGET_EXTENSION_GRANT,
+                reasoning=(
+                    f"rule table: extension {extension_count + 1}/{BUDGET_MAX_EXTENSIONS}"
+                    f" -- {self._best_summary(state)}, {len(iters)} iterations run;"
+                    " rotating to untried levers before concluding"
+                ),
+                next_strategy="reversed lever rotation: explore the least-recently-tried axes",
+            )
+        return BudgetDecision(
+            action="conclude",
+            reasoning=(
+                f"rule table: {BUDGET_MAX_EXTENSIONS} extensions granted, still"
+                f" {self._best_summary(state)} -- the goal looks unreachable"
+                " with the levers available"
+            ),
+            recommendation=(
+                f"Best score {self._best_summary(state)} after"
+                f" {len(iters)} iterations and {extension_count} budget"
+                " extensions. The remaining gap needs a different approach"
+                " (new architecture, new data, or a revised target), not more"
+                " of the same levers."
+            ),
+        )
+
+
+class LLMCriticBudget(CriticBudgetProtocol):
+    """LLM budget decision (M21): ask the model, fall back to the rule table.
+
+    The reply schema is a tiny superset of the hypothesis schema:
+    ``{"action": "extend"|"conclude", "extension": <int>, "reasoning": ...,
+    "next_strategy": ..., "recommendation": ...}``.  Anything malformed
+    falls back to ``NullCriticBudget`` -- a budget decision must never
+    crash the campaign.
+    """
+
+    def __init__(self, llm: "LLMCritic", rule_table: NullCriticBudget) -> None:
+        self._llm = llm
+        self._rule = rule_table
+
+    def decide_on_budget(
+        self,
+        state: Any,
+        extension_count: int,
+        spec: CampaignSpec,
+    ) -> BudgetDecision:
+        ask = self._llm.ask
+        if ask is None:
+            return self._rule.decide_on_budget(state, extension_count, spec)
+        messages = self._budget_messages(state, extension_count, spec)
+        try:
+            import asyncio
+
+            text = asyncio.run(ask(messages))
+        except Exception as exc:  # network, timeout, cancelled loop
+            self._llm.last_error = f"budget ask failed: {exc}"
+            return self._rule.decide_on_budget(state, extension_count, spec)
+        raw = LLMCritic._extract_json(text)
+        if raw is None:
+            self._llm.last_error = "budget reply contained no JSON object"
+            return self._rule.decide_on_budget(state, extension_count, spec)
+        return self._parse_decision(raw, state, extension_count, spec)
+
+    def _parse_decision(
+        self,
+        raw: dict[str, Any],
+        state: Any,
+        extension_count: int,
+        spec: CampaignSpec,
+    ) -> BudgetDecision:
+        action = str(raw.get("action", "")).strip().lower()
+        reasoning = str(raw.get("reasoning", "")).strip()
+        if action not in ("extend", "conclude"):
+            self._llm.last_error = f"budget action '{action or '<missing>'}' not extend/conclude"
+            return self._rule.decide_on_budget(state, extension_count, spec)
+        if action == "conclude":
+            rec = str(raw.get("recommendation", "")).strip()
+            if not rec:
+                rec = (
+                    "The critic concluded the campaign without a written"
+                    " recommendation; see the journal for its full reply."
+                )
+            return BudgetDecision(
+                action="conclude", reasoning=reasoning, recommendation=rec
+            )
+        # extend: cap the grant so a runaway reply cannot grant 10^9.
+        try:
+            grant = int(raw.get("extension", BUDGET_EXTENSION_GRANT))
+        except (TypeError, ValueError):
+            grant = BUDGET_EXTENSION_GRANT
+        grant = max(1, min(grant, 1000))
+        if extension_count >= BUDGET_MAX_EXTENSIONS:
+            # The model may ask for a fourth extension; the cap is the
+            # controller's, and the fallback rule table's conclusion is the
+            # honest answer when it is spent.
+            self._llm.last_error = "extension cap reached; overriding to conclude"
+            return self._rule.decide_on_budget(state, extension_count, spec)
+        return BudgetDecision(
+            action="extend",
+            extension=grant,
+            reasoning=reasoning or "(no reasoning given)",
+            next_strategy=str(raw.get("next_strategy", "")).strip(),
+        )
+
+    def _budget_messages(
+        self,
+        state: Any,
+        extension_count: int,
+        spec: CampaignSpec,
+    ) -> list[dict[str, str]]:
+        st = state.data
+        iters = self._state_history(state)[-12:]
+        lines = [
+            f"Campaign: {spec.id}  task: {spec.task}",
+            f"Target: {spec.metric} {spec.goal.op} {spec.goal.value}",
+            f"{self._best_summary(state)}  ({len(st.get('iterations', []))} iterations run)",
+            f"Budget: max_iterations={spec.budget.max_iterations} -- EXHAUSTED.",
+            f"Extensions granted so far: {extension_count}/{BUDGET_MAX_EXTENSIONS}.",
+            "Last iterations (n, status, score):",
+        ]
+        for it in iters:
+            lines.append(
+                f"  - n={it.get('n')} status={it.get('status')} score={it.get('score')}"
+            )
+        tried = NullCritic._tried_pairs(state)
+        if tried:
+            lines.append(
+                "Levers already tried (variable: params): "
+                + "; ".join(f"{v}: {dict(p)}" for v, p in sorted(tried))
+            )
+        lines.append(
+            "Decide: extend the budget with a genuinely different strategy,"
+            " or conclude with a recommendation. Reply with ONLY a JSON"
+            ' object: {"action": "extend"|"conclude", "extension": <int>,'
+            ' "reasoning": "...", "next_strategy": "...",'
+            ' "recommendation": "..."} (recommendation only for conclude).'
+            " If the metrics look like proxies the knobs cannot move, say so"
+            " in the reasoning and conclude."
+        )
+        return [
+            {"role": "system", "content": "You are the research campaign's design agent."},
+            {"role": "user", "content": "\n".join(lines)},
+        ]
+
+
 def make_default_critic(spec: CampaignSpec, root: Any = None) -> NullCritic | LLMCritic:
     """The critic the controller runs with: LLM when one is reachable.
 

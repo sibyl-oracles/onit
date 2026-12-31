@@ -52,6 +52,7 @@ def render_plan(spec: Any, state: Any) -> str:
         "",
         f"- max_iterations: {spec.budget.max_iterations} (used {st.get('iteration_counter', 0)})",
         f"- spend: {st.get('spend', {})}",
+        f"- budget extensions granted: {st.get('budget_extensions', 0)}",
         "",
         "## Current best",
         "",
@@ -80,6 +81,21 @@ def render_plan(spec: Any, state: Any) -> str:
             lines.append(f"| {n} | {variable} | {change} | {score} | {status} |")
     else:
         lines.append("_No hypotheses proposed yet._")
+    # M21: budget decisions are strategy history, visible in the plan.
+    decisions = [e for e in state.journal_entries() if e.get("event") == "budget_decision"]
+    if decisions:
+        lines += [
+            "",
+            "## Budget decisions",
+            "",
+            "| # | decision | extension | reasoning |",
+            "| --- | --- | --- | --- |",
+        ]
+        for i, d in enumerate(decisions, 1):
+            reasoning = str(d.get("reasoning", "")).replace("|", "/").replace("\n", " ")
+            lines.append(
+                f"| {i} | {d.get('decision')} | {d.get('extension') or 0} | {reasoning} |"
+            )
     lines += [
         "",
         "## Next recommended step",

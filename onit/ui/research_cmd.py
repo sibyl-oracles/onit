@@ -567,6 +567,26 @@ async def cmd_research(agent, arg: str) -> str:
                     f"{(prev.get('best') or {}).get('score')}).\n"
                     "\\research report shows the write-up."
                 )
+            # M21: a concluded campaign has a written recommendation in its
+            # journal; resuming it would burn iterations against a decided
+            # outcome, so surface the conclusion instead of silently rerunning.
+            if status == "concluded":
+                rec = ""
+                try:
+                    for line in (root / "journal.jsonl").read_text().splitlines()[::-1]:
+                        entry = _rjson.loads(line)
+                        if entry.get("event") == "budget_decision" and entry.get(
+                            "action"
+                        ) == "conclude":
+                            rec = str(entry.get("recommendation", "")).strip()
+                            break
+                except Exception:
+                    rec = ""
+                note = f"\\research resume: the campaign concluded at iteration {prev.get('iteration_counter')}.\n"
+                if rec:
+                    note += f"Recommendation: {rec}\n"
+                note += "\\research report shows the write-up."
+                return note
             spec_path = (
                 root / "campaign.yaml" if (root / "campaign.yaml").exists() else root / "spec.json"
             )

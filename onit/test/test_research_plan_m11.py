@@ -86,11 +86,16 @@ class TestPlateauPivot:
         events = [e["event"] for e in c.state.journal_entries()]
         assert events.count("strategy_pivot") == c._pivot_count
 
-    def test_pivot_true_keeps_loop_alive(self, tmp_path):
+    def test_pivot_true_keeps_loop_alive(self, tmp_path, monkeypatch):
+        import onit.research.critic as critic_mod
+
+        # M21: with the extension cap off, the budget stop concludes with a
+        # written recommendation -- the flat-campaign fixture is exactly the
+        # case the rule table concludes immediately (flat tail).
+        monkeypatch.setattr(critic_mod, "BUDGET_MAX_EXTENSIONS", 0)
         c = self._flat_campaign(tmp_path, pivot=True)
         result = c.run(max_wall_s=120)
-        # The loop only ended because the iteration budget ran out.
-        assert result["status"] == "stopped"
+        assert result["status"] == "concluded"
         assert c.state.data["iteration_counter"] == 10
         assert c._pivot_count >= 1
         events = [e["event"] for e in c.state.journal_entries()]
@@ -118,7 +123,10 @@ class TestFindings:
         assert "**target met**" in text
         assert "## Winning configuration" in text
 
-    def test_no_findings_when_target_not_met(self, tmp_path):
+    def test_no_findings_when_target_not_met(self, tmp_path, monkeypatch):
+        import onit.research.critic as critic_mod
+
+        monkeypatch.setattr(critic_mod, "BUDGET_MAX_EXTENSIONS", 0)
         d = _spec_dict(
             target={"metric": "nullscore", "goal": ">= 0.99"},
             budget={"max_iterations": 2},

@@ -89,6 +89,19 @@ class CampaignController:
         self._critic_violation: list[str] = []
         # M11: strategy pivots executed (plateau -> journal + lever demotion).
         self._pivot_count = 0
+        # M21: budget extensions granted by the critic.  A budget ceiling is
+        # a strategy question, not a stop condition -- see _on_budget_stop.
+        # The count lives in the checkpointed state: without persistence,
+        # every resume would re-grant the extension budget from zero and
+        # the cap would be fiction.
+        self._extension_count = int(self.state.data.get("budget_extensions", 0))
+        # M21: a budget extension raises the ceiling; the raised ceiling is
+        # checkpointed in state.json because spec.json is re-read from disk
+        # on every resume (spec edits should not be silently lost, but a
+        # granted extension is a controller decision, not a spec edit).
+        persisted_max = self.state.data.get("budget_max_iterations")
+        if persisted_max and persisted_max > self.spec.budget.max_iterations:
+            self.spec.budget.max_iterations = int(persisted_max)
         # Frozen bench + ledger (M4).  Created lazily on first step so a
         # campaign that is only introspected does not touch the disk.
         self._protocol = None
@@ -433,6 +446,15 @@ class CampaignController:
             if "hard constraint violated" in stop.reason:
                 self._emit("stop", status="hard_constraint_violation", reason=stop.reason)
                 raise
+            # M21: an iteration-budget stop is a strategy question, not a
+            # terminal state.  Consult the critic: extend with a new plan
+            # (and keep looping), or conclude with a final recommendation
+            # (the honest terminal state).  A wall-clock stop is not
+            # extendable -- granting iterations cannot buy back time -- so
+            # it keeps the classic stop.  Any other stop keeps M10.
+            if "max_iterations" in stop.reason:
+                if self._on_budget_stop(stop.reason, deadline):
+                    return self.run(max_wall_s=max_wall_s)
             # Preserve the specific stop status the step() already journaled
             # (plateau, paused); only a bare budget stop becomes "stopped".
             if self.state.data["status"] == "running":
@@ -443,6 +465,108 @@ class CampaignController:
                 reason=stop.reason,
             )
         return self.state.data
+
+    # -- M21: the budget is a strategy decision -----------------------------
+    def _on_budget_stop(self, reason: str, deadline: float | None) -> bool:
+        """Handle budget exhaustion like a researcher would.
+
+        Asks the critic for a BudgetDecision:
+          - extend  -> journal the grant, raise max_iterations, return True
+            (run() resumes the loop; a wall-clock deadline still applies so
+            an extension cannot defeat the guard);
+          - conclude -> the campaign stops with status "concluded" and the
+            critic's recommendation journaled, surfaced in the report and
+            the resume note -- the PhD-student "here is my final assessment"
+            moment instead of a silent give-up.
+
+        Returns True to continue the loop, False to accept the stop.
+        """
+        if "wall_clock" in reason:
+            # Extensions buy iterations, not time: the wall-clock budget is
+            # not the critic's to extend, so this stays a plain stop.
+            self.state.journal("budget_exhausted", reason=reason, decision="wall_clock_not_extendable")
+            return False
+        if deadline is not None and time.monotonic() > deadline:
+            # The wall guard owns the clock: never extend past it.
+            self.state.journal("budget_exhausted", reason=reason, decision="wall_guard")
+            self.state.set_status("paused", "wall clock guard (budget decision)")
+            return False
+        decision = self._critic_budget_decision()
+        if decision is None:
+            # The critic could not be asked (offline endpoint): keep the
+            # classic stop, honestly journaled.
+            self.state.journal("budget_exhausted", reason=reason, decision="critic_unavailable")
+            return False
+        self.state.journal(
+            "budget_decision",
+            decision=decision.action,
+            extension=decision.extension,
+            reasoning=decision.reasoning,
+            next_strategy=decision.next_strategy,
+            recommendation=decision.recommendation,
+        )
+        if decision.action == "extend" and decision.extension > 0:
+            old = self.spec.budget.max_iterations
+            self.spec.budget.max_iterations = (
+                (old or 0) + decision.extension
+            )
+            self._extension_count += 1
+            # Persisted: both the extension count (the cap) and the raised
+            # ceiling (spec.json is reloaded on every resume and would
+            # otherwise reset max_iterations, re-raising at once).
+            self.state.data["budget_extensions"] = self._extension_count
+            self.state.data["budget_max_iterations"] = self.spec.budget.max_iterations
+            self.state.save()
+            self.state.journal(
+                "budget_extension",
+                granted=decision.extension,
+                new_max_iterations=self.spec.budget.max_iterations,
+                extension_count=self._extension_count,
+                next_strategy=decision.next_strategy,
+            )
+            # Back to running -- the ceiling moved, so resume.
+            self.state.set_status("running", f"budget extended by {decision.extension}")
+            self._write_plan_safe()
+            return True
+        # conclude: the honest terminal state.
+        self.state.set_status(
+            "concluded",
+            decision.recommendation or decision.reasoning or reason,
+        )
+        self._emit(
+            "stop",
+            status="concluded",
+            reason=decision.recommendation or decision.reasoning or reason,
+        )
+        # FINDINGS.md is the target-met summary; a concluded campaign did
+        # not meet its target, so only the plan is refreshed.
+        self._write_plan_safe()
+        return False
+
+    def _critic_budget_decision(self):
+        """Ask the critic for a budget decision; None when no one answers."""
+        from onit.research.critic import (
+            LLMCriticBudget,
+            NullCriticBudget,
+        )
+
+        rule = NullCriticBudget()
+        # An LLM critic carries ``ask`` (the model callable); anything else
+        # -- injected critics, the rule table -- goes through the rule
+        # path unless it implements the decision itself.
+        if hasattr(self.critic, "ask"):
+            return LLMCriticBudget(self.critic, rule).decide_on_budget(
+                self.state, self._extension_count, self.spec
+            )
+        if hasattr(self.critic, "decide_on_budget"):
+            return self.critic.decide_on_budget(self.state, self._extension_count, self.spec)
+        return rule.decide_on_budget(self.state, self._extension_count, self.spec)
+
+    def _write_plan_safe(self) -> None:
+        try:
+            self._write_plan()
+        except Exception as exc:  # noqa: BLE001
+            self.state.journal("plan_error", error=str(exc))
 
     def step(self) -> int:
         """One loop iteration.  Raises StopSignal when a stop condition fires."""

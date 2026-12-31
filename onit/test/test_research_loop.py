@@ -168,15 +168,26 @@ class TestControllerRun:
         assert result["iteration_counter"] <= 5
         assert result["best"]["score"] >= 0.75
 
-    def test_budget_max_iterations_stops(self, tmp_path):
-        # unreachable goal -> must stop at the ceiling, not loop forever
+    def test_budget_max_iterations_stops(self, tmp_path, monkeypatch):
+        # M21: the budget ceiling is a strategy question, not a stop -- the
+        # critic extends (bounded) and then the campaign concludes with a
+        # written recommendation.  With extensions disabled (cap 0) it
+        # concludes immediately instead of silently dying at the ceiling.
+        import onit.research.critic as critic_mod
+
+        monkeypatch.setattr(critic_mod, "BUDGET_MAX_EXTENSIONS", 0)
         d = _spec_dict(target={"metric": "nullscore", "goal": ">= 99.0"})
         p = tmp_path / "campaign.yaml"
         p.write_text(yaml.safe_dump(d))
         result = run_campaign(p, tmp_path / "camp")
-        assert result["status"] == "stopped"
-        assert result["iteration_counter"] == 5  # max_iterations
-        assert "max_iterations" in _last_status_reason(tmp_path / "camp")
+        assert result["status"] == "concluded"
+        reasons = [
+            json.loads(l)
+            for l in (tmp_path / "camp" / "journal.jsonl").read_text().splitlines()
+        ]
+        recs = [r for r in reasons if r.get("event") == "budget_decision"]
+        assert recs and recs[-1].get("decision") == "conclude"
+        assert recs[-1].get("recommendation")
 
     def test_resume_after_kill(self, tmp_path):
         root = tmp_path / "camp"
@@ -387,7 +398,12 @@ class TestProgressEvents:
             }
         )
 
-    def test_controller_streams_iteration_and_stop_events(self, tmp_path):
+    def test_controller_streams_iteration_and_stop_events(self, tmp_path, monkeypatch):
+        import onit.research.critic as critic_mod
+
+        # M21: a budget stop asks the critic, which extends; these fixtures
+        # pin the streaming contract, so run with the extension cap off.
+        monkeypatch.setattr(critic_mod, "BUDGET_MAX_EXTENSIONS", 0)
         from onit.research.campaign import CampaignController
 
         events: list[dict] = []
@@ -401,16 +417,22 @@ class TestProgressEvents:
         assert all(e["campaign"] == "prog-events" for e in events)
         assert ended[0]["score"] == 0.5  # null bench: seed/(seed+1)
         assert ended[-1]["status"] == "ok"
-        assert events[-1]["status"] == "stopped"
+        assert events[-1]["status"] == "concluded"
 
-    def test_no_sink_is_a_no_op(self, tmp_path):
+    def test_no_sink_is_a_no_op(self, tmp_path, monkeypatch):
+        import onit.research.critic as critic_mod
+
+        monkeypatch.setattr(critic_mod, "BUDGET_MAX_EXTENSIONS", 0)
         from onit.research.campaign import CampaignController
 
         ctrl = CampaignController(self._spec(), tmp_path / "nosink")
         result = ctrl.run()
-        assert result["status"] == "stopped"
+        assert result["status"] == "concluded"
 
-    def test_raising_sink_never_breaks_the_campaign(self, tmp_path):
+    def test_raising_sink_never_breaks_the_campaign(self, tmp_path, monkeypatch):
+        import onit.research.critic as critic_mod
+
+        monkeypatch.setattr(critic_mod, "BUDGET_MAX_EXTENSIONS", 0)
         from onit.research.campaign import CampaignController
 
         def boom(_event):
