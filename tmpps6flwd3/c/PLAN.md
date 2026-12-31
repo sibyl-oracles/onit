@@ -4,7 +4,7 @@
 
 - task: **tts-tiny**
 - target: score >= 0.99
-- status: **running**
+- status: **running** — budget extended by 100
 
 ## Constraints
 
@@ -12,9 +12,9 @@
 
 ## Budget
 
-- max_iterations: 3 (used 3)
-- spend: {'gpu_hours': 7.6e-05, 'usd': 0.0, 'wall_s': 3.667734708986245}
-- budget extensions granted: 0
+- max_iterations: 103 (used 3)
+- spend: {'gpu_hours': 0.000118, 'usd': 0.0, 'wall_s': 8.161600292980438}
+- budget extensions granted: 1
 
 ## Current best
 
@@ -28,7 +28,14 @@ Each hypothesis the loop tried and its measured outcome.
 | --- | --- | --- | --- | --- |
 | 1 | baseline_completion | Initialize the tiny TTS model with a stronger prior: raise embedding width and train longer only if params budget allows—otherwise first run baseline to completion to get a signal | 0.798759 | constraint_violation |
 | 2 | lr | iteration 3: lower learning rate (1e-3 -> 3e-4) (lr) | 0.703418 | constraint_violation |
+| 3 | params_cap | Flag campaign unreachable: the params cap of 1e-6 M (i.e. 1 non-embedding parameter) cannot produce any TTS model; iter 1/2 used ~39,200 params and were scored 0 and must remain so. | 0.702377 | constraint_violation |
+
+## Budget decisions
+
+| # | decision | extension | reasoning |
+| --- | --- | --- | --- |
+| 1 | extend | 100 | rule table: extension 1/3 -- best score 0.7988 at iteration 1, 3 iterations run; rotating to untried levers before concluding |
 
 ## Next recommended step
 
-- continue the loop: next hypothesis per the critic, keeping the one-variable invariant.
+- iteration 3 violated hard constraints (see metrics in the report); the next hypothesis steers back into the feasible region.
