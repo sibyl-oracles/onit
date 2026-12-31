@@ -50,10 +50,30 @@ class Goal:
 
 
 @dataclass
+class PlanConfig:
+    """M11: the living PLAN.md + findings summary.
+
+    ``push_to_git`` commits and pushes PLAN.md (and FINDINGS.md on target)
+    after every iteration -- best effort, never fatal.
+    """
+
+    push_to_git: bool = False
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "PlanConfig":
+        data = data or {}
+        return cls(push_to_git=bool(data.get("push_to_git", False)))
+
+
+@dataclass
 class StopRules:
     on_target: bool = True
     plateau_window: int = 5  # consecutive iterations with no improvement
     regression_patience: int = 3  # consecutive regressions -> pause + report
+    # M11: on a flat window, pivot strategy (journal + lever demotion) and
+    # keep the loop alive instead of stopping.  Default False keeps the
+    # classic plateau stop; True is the "never exit until solved" mode.
+    plateau_pivot: bool = False
     # Consecutive hard-constraint violations before the campaign pauses.
     # 0 (default) = never stop on violations: each violating iteration is
     # journaled as feedback and the critic must steer away from it; the
@@ -69,6 +89,7 @@ class StopRules:
         return cls(
             on_target=bool(data.get("on_target", True)),
             plateau_window=int(plateau.get("window", 5)),
+            plateau_pivot=bool(plateau.get("pivot", False)),
             regression_patience=int(regression.get("patience", 3)),
             constraint_patience=int(constraint.get("patience", 0)),
         )
@@ -117,6 +138,7 @@ class CampaignSpec:
     budget: Budget = field(default_factory=Budget)
     stop: StopRules = field(default_factory=StopRules)
     base: dict[str, Any] | None = None  # warm start (plan 4.1)
+    plan: PlanConfig = field(default_factory=PlanConfig)
     raw: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -151,6 +173,7 @@ class CampaignSpec:
             budget=Budget.from_dict(data.get("budget")),
             stop=StopRules.from_dict(data.get("stop")),
             base=data.get("base"),
+            plan=PlanConfig.from_dict(data.get("plan")),
             raw=data,
         )
         if spec.budget.max_iterations < 1:

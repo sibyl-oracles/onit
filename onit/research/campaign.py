@@ -74,6 +74,8 @@ class CampaignController:
         # Metrics violated by the last measured iteration; the critic reads
         # this to aim its next hypothesis at the failing constraint.
         self._critic_violation: list[str] = []
+        # M11: strategy pivots executed (plateau -> journal + lever demotion).
+        self._pivot_count = 0
         # Frozen bench + ledger (M4).  Created lazily on first step so a
         # campaign that is only introspected does not touch the disk.
         self._protocol = None
@@ -254,6 +256,49 @@ class CampaignController:
             )
         return self._protocol
 
+    # -- M11: strategy pivot -------------------------------------------------
+    def _demote_rotation(self) -> None:
+        """After a plateau, push the exhausted levers to the back of the
+        critic's rotation so the next hypotheses explore fresh axes.
+
+        Only rotates the deterministic NullCritic; an injected critic owns
+        its own strategy and is left alone.
+        """
+        rot = getattr(self.critic, "rotation", None)
+        if not rot:
+            return
+        n = max(1, self.spec.stop.plateau_window)
+        self.critic.rotation = list(rot[n:]) + list(rot[:n])
+        self.state.journal(
+            "rotation_demoted",
+            demoted=[v for v, *_ in (list(rot[n:]) or [])],
+            rotation=[v for v, *_ in self.critic.rotation],
+        )
+
+    # -- M11: the living plan ------------------------------------------------
+    def _write_plan(self) -> Path:
+        """Write/update PLAN.md in the campaign root (every iteration)."""
+        from onit.research.plan import write_plan, push_to_git
+
+        path = write_plan(self.root, self.spec, self.state)
+        if self.spec.plan.push_to_git:
+            result = push_to_git(self.root, ["PLAN.md"])
+            self._emit("plan_push", result=result)
+        return path
+
+    def _write_findings(self) -> Path:
+        """FINDINGS.md: the summary written when the target is met."""
+        from onit.research.plan import render_findings, push_to_git
+        from onit.research.bench import report as ledger_report
+        import json as _json
+
+        summary = _json.dumps(ledger_report(self.ledger), indent=2)
+        path = self.root / "FINDINGS.md"
+        path.write_text(render_findings(self.spec, self.state, summary))
+        if self.spec.plan.push_to_git:
+            push_to_git(self.root, ["FINDINGS.md"])
+        return path
+
     @property
     def ledger(self):
         if self._ledger is None:
@@ -389,6 +434,12 @@ class CampaignController:
         start = time.monotonic()
         workdir = self.root / "work" / f"iter_{n:04d}"
         self._emit("iteration_begin", iteration=n, change=st.data["iterations"][-1]["change"])
+        # M11: refresh the living plan before every experiment so the plan
+        # always reflects the current strategy state.
+        try:
+            self._write_plan()
+        except Exception:
+            pass  # plan writing must never break an experiment
 
         # M2: the critic proposes the ONE change; the schema is validated and
         # a malformed or metric-relaxing proposal is journaled and retried as
@@ -538,6 +589,13 @@ class CampaignController:
                 "target_met",
                 f"{self.spec.metric}={score:.4f} {self.spec.goal}",
             )
+            # M11: on target, generate the findings summary and refresh the
+            # plan; both are best-effort and never break the stop path.
+            try:
+                self._write_findings()
+                self._write_plan()
+            except Exception:
+                pass
             return n
 
         if b.max_iterations and st.data["iteration_counter"] >= b.max_iterations:
@@ -553,12 +611,31 @@ class CampaignController:
             self.state.set_status("target_met", f"best={best['score']:.4f}")
             raise StopSignal("target met (recovered from state)")
 
+        # M11: plateau is a pivot, not a stop, unless the user opted out via
+        # stop.on_plateau.window with pivot disabled... the default loop
+        # journals a strategy_pivot and keeps searching -- a plateau means
+        # the current lever is exhausted, not that the task is unsolvable.
         window = scores[-rules.plateau_window :]
-        if (
+        plateau = (
             len(scores) >= rules.plateau_window
             and max(window) - min(window) < 1e-9
             and (best is None or max(window) <= best["score"] + 1e-9)
-        ):
+        )
+        if plateau and rules.plateau_pivot:
+            # M11: plateau is a pivot, not a stop.  A flat window means the
+            # current lever is exhausted, not that the task is unsolvable:
+            # journal the pivot, demote the exhausted levers so the critic
+            # rotates onto a fresh strategy axis, and keep the loop alive.
+            self.state.journal(
+                "strategy_pivot",
+                window=rules.plateau_window,
+                scores=list(window),
+                reason=f"no improvement in {rules.plateau_window} iterations",
+            )
+            self._pivot_count += 1
+            self._demote_rotation()
+            return None
+        if plateau:
             self.state.set_status(
                 "plateau",
                 f"no improvement in {rules.plateau_window} iterations",

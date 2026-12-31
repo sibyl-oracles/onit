@@ -66,6 +66,21 @@ class CampaignState:
         record = {"ts": time.time(), "event": event, **fields}
         _append_jsonl(self.journal_path, record)
 
+    def journal_entries(self) -> list[dict[str, Any]]:
+        """Read the journal back (plan rendering, M11)."""
+        path = self.journal_path
+        if not path.exists():
+            return []
+        out = []
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if line:
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        return out
+
     def heartbeat(self) -> None:
         """Stamp "the controller is alive, iteration N is in flight".
 
