@@ -236,8 +236,27 @@ def ensure_task_deps(
 
     # Optional scorers: a failure is NOT fatal -- the metric degrades to its
     # journaled proxy (M7 invariant), and the reply names the proxy.
+    # M18: a package that already failed on a previous chunk of this campaign
+    # is read from deps.json and skipped -- re-attempting a failing pip
+    # install on every resume burned wall time and flooded the progress
+    # stream.  Removing deps.json (or editing "failed" in it) retries.
+    previously_failed: set[str] = set()
+    if root is not None:
+        depjson = Path(root) / "deps.json"
+        if depjson.exists():
+            try:
+                prev = json.loads(depjson.read_text())
+                previously_failed = set(prev.get("failed") or [])
+            except (OSError, json.JSONDecodeError, AttributeError):
+                previously_failed = set()
     for pkg, meaning in optional.items():
         if pkg in result["present"]:
+            continue
+        if pkg in previously_failed:
+            # Journaled as proxy without another pip attempt (M18).
+            result["failed"].append(pkg)
+            result["proxies"].append(meaning)
+            _emit(pkg=pkg, phase="proxy", detail=meaning)
             continue
         _emit(pkg=pkg, phase="installing")
         try:

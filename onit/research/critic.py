@@ -111,16 +111,15 @@ class NullCritic:
         ("hidden", "narrower, faster model (128 -> 96)", 0.01, {"hidden": 96}),
     ]
 
-    # Levers keyed to constraint metrics (M10, M10.2).  When an iteration
-    # violates e.g. utmos/wer, the next proposal prefers one of these so the
-    # search steers back inside the feasible region instead of rotating
-    # blindly.  Each lever maps to a variable the tts-ljspeech train
-    # callable actually consumes (hidden / epochs / lr); proposing knobs the
-    # trainer ignores is how the loop spun 15 iterations with a frozen
-    # utmos=2.3643 and no progress.
+    # Levers keyed to constraint metrics (M10, M10.2), extended (M18) with a
+    # second lever per metric: when the first lever for a violated metric has
+    # already been tried, the critic advances to the next one instead of
+    # re-proposing the identical change forever.
     VIOLATION_LEVERS = [
         ("utmos", "quality: more training epochs", 0.08, {"epochs": 6}),
+        ("utmos", "quality: lower learning rate", 0.03, {"lr": 3e-4}),
         ("wer", "intelligibility: wider acoustic model", 0.06, {"hidden": 192}),
+        ("wer", "intelligibility: longer training", 0.04, {"epochs": 10}),
         ("rtf", "speed: narrower acoustic model", 0.04, {"hidden": 96}),
         ("params_m", "size: narrower acoustic model", 0.01, {"hidden": 96}),
     ]
@@ -129,12 +128,59 @@ class NullCritic:
         self.spec = spec
         self.rotation = rotation or list(self.ROTATION)
 
+    @staticmethod
+    def _tried_pairs(state: Any) -> set[tuple[str, tuple]]:
+        """(variable, params) pairs the journal says were already proposed.
+
+        The controller journals every accepted hypothesis with its variable
+        and params; reading that history back is what makes the rule table a
+        critic instead of a broken record (M18).  The ``violated`` key the
+        controller injects is feedback metadata, not part of the lever.
+        """
+        tried: set[tuple[str, tuple]] = set()
+        entries: list[dict[str, Any]] = []
+        getter = getattr(state, "journal_entries", None)
+        if callable(getter):
+            try:
+                entries = getter() or []
+            except Exception:
+                entries = []
+        for e in entries:
+            if not isinstance(e, dict) or e.get("event") != "hypothesis":
+                continue
+            variable = e.get("variable")
+            params = e.get("params")
+            if not isinstance(params, dict):
+                params = {}
+            canon = tuple(
+                sorted((k, v) for k, v in params.items() if k not in ("violated", "variable"))
+            )
+            tried.add((str(variable), canon))
+        return tried
+
+    def _pick(self, candidates, tried, fallback_index: int):
+        """First untried candidate; None when every candidate was tried."""
+        for variable, change, gain, extra in candidates:
+            # The journaled params carry a redundant "variable" key the
+            # lever extras do not; strip it so both sides canonicalize alike.
+            canon = tuple(sorted((k, v) for k, v in extra.items() if k != "variable"))
+            if (variable, canon) in tried:
+                continue
+            return variable, change, gain, extra
+        # Everything on this axis was tried: fall back to the plain rotation
+        # position so the proposal still varies with the iteration count.
+        variable, change, gain, extra = self.rotation[fallback_index % len(self.rotation)]
+        return variable, change, gain, extra
+
     def next_hypothesis(self, state: Any, ledger: Any) -> dict[str, Any]:
         n = state.data["iteration_counter"]
-        # M10: when the controller marks a constraint as violated, prefer a
-        # lever that plausibly attacks it instead of blind rotation.  The
-        # lever is still ONE variable (invariant 1) and the constraints are
-        # not relaxed (invariant 5) -- only the proposal order changes.
+        tried = self._tried_pairs(state)
+        # M10/M18: when the controller marks a constraint as violated, prefer
+        # a lever that plausibly attacks it -- but never one this exact lever
+        # already tried (M18: the old critic re-proposed the first matching
+        # lever every iteration, so the loop measured the same model forever).
+        # The lever is still ONE variable (invariant 1) and the constraints
+        # are not relaxed (invariant 5) -- only the proposal order changes.
         violated = []
         try:
             prev = state.data["iterations"][-1]
@@ -142,27 +188,34 @@ class NullCritic:
                 violated = sorted(prev["metrics"])
         except (IndexError, KeyError, TypeError):
             violated = []
+        fresh_axis = False
+        lever = None
         if violated:
-            lever = None
-            for variable, change, gain, extra in self.VIOLATION_LEVERS:
-                if not any(v in variable or variable in v for v in violated):
-                    continue
-                lever = (variable, change, gain, extra)
-                break
-            if lever is not None:
-                variable, change, gain, extra = lever
-                proposal_params: dict[str, Any] = {"variable": variable, **extra}
-            else:
-                variable, change, gain, extra = self.rotation[n % len(self.rotation)]
-                proposal_params = {"variable": variable, **extra}
+            matching = [
+                lev
+                for lev in self.VIOLATION_LEVERS
+                if any(v in lev[0] or lev[0] in v for v in violated)
+            ]
+            if matching:
+                lever = self._pick(matching, tried, n)
+                fresh_axis = lever in matching
+        if lever is None:
+            # Blind rotation, but skipping levers the journal already tried
+            # so a paused/resumed campaign does not re-walk the same axis.
+            ordered = list(self.rotation[n % len(self.rotation) :]) + list(
+                self.rotation[: n % len(self.rotation)]
+            )
+            picked = self._pick(ordered, tried, n)
+            lever = picked
+        variable, change, gain, extra = lever
+        proposal_params: dict[str, Any] = {"variable": variable, **extra}
+        if fresh_axis:
+            reason = (
+                f"rule table: {variable} targets the violated constraint"
+                " (untried lever from the journal history)"
+            )
         else:
-            variable, change, gain, extra = self.rotation[n % len(self.rotation)]
-            proposal_params = {"variable": variable, **extra}
-        reason = (
-            f"rule table: {variable} targets the violated constraint"
-            if violated
-            else f"rule table: {variable} is the next untried lever"
-        )
+            reason = f"rule table: {variable} is the next untried lever"
         return {
             "change": f"iteration {n + 1}: {change} ({variable})",
             "variable": variable,

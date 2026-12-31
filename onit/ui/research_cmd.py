@@ -220,6 +220,11 @@ def _progress_line(event: dict) -> str | None:
         parts.append(f"[{gpu:.2f} gpu-h, {wall:.0f}s]")
         return " ".join(parts)
     if ev == "stop":
+        # M18: the per-chunk wall guard pauses the campaign so the caller can
+        # auto-relaunch it -- that is a checkpoint, not a quit.  Naming it a
+        # stop made every guard chunk look like the loop gave up.
+        if event.get("status") == "paused" and "wall clock guard" in (event.get("reason") or ""):
+            return "research: guard checkpoint -- auto-resuming"
         return f"research: loop stopped -- {event.get('status')}" + (
             f" ({event.get('reason')})" if event.get("reason") else ""
         )
