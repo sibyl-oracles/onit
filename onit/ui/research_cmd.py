@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import shlex
 from pathlib import Path
+from typing import Any
 
 from ..research.cli import _campaign_root as _cli_campaign_root
 
@@ -108,6 +109,42 @@ def _flags(tokens: list[str]) -> tuple[list[str], dict[str, str], list[str]]:
 def _default_root(spec: str) -> Path:
     """The CLI's rule for where a campaign root defaults to."""
     return _cli_campaign_root(type("Args", (), {"spec": spec, "root": None})())
+
+
+def _reset_stale_checkpoint(root: Path, new_spec: dict[str, Any]) -> str:
+    """Archive an existing checkpoint when mode-on re-declares the campaign.
+
+    M14: ``\\research mode on`` declares a campaign.  A ``state.json``
+    already in the default root belongs to a previous run of it -- possibly
+    under an older target, possibly left ``paused`` with a dead history
+    (iteration 30, best -, spend 0).  Resuming that checkpoint replays the
+    old score history: the stop rules fire on scores the new declaration
+    never produced, before any fresh iteration, and the launch "stops
+    without doing anything".  So mode-on always archives the old checkpoint
+    aside (never deleted: the journal is the campaign's record) and starts
+    at iteration 1; ``\\research run``/``resume`` remain the way to continue
+    an existing campaign deliberately.
+    """
+    if not (root / "state.json").exists():
+        return ""
+    import time as _time
+
+    stamp = _time.strftime("%Y%m%d-%H%M%S")
+    archived = []
+    for name, arch in (
+        ("state.json", f"state.{stamp}.json"),
+        ("journal.jsonl", f"journal.{stamp}.jsonl"),
+    ):
+        src = root / name
+        if src.exists():
+            src.rename(root / arch)
+            archived.append(arch)
+    return (
+        "\nReset:   prior campaign state archived ("
+        + ", ".join(archived)
+        + ") -- mode on starts fresh; use \\research resume to continue "
+        "the archived campaign instead."
+    )
 
 
 def _latest_campaign_root() -> Path | None:
@@ -303,6 +340,7 @@ async def cmd_research(agent, arg: str) -> str:
         launch_error = ""
         spec_path = None
         chat_ui = getattr(agent, "chat_ui", None)
+        reset_note = ""
         if chat_ui is not None:
             from ..research.brief import parse_brief
             from ..research.spec import SpecError
@@ -314,6 +352,9 @@ async def cmd_research(agent, arg: str) -> str:
                 root = Path.home() / ".onit" / "research" / spec_dict["id"]
                 root.mkdir(parents=True, exist_ok=True)
                 spec_path = root / "campaign.yaml"
+                # M14: an existing checkpoint here belongs to the previous
+                # brief; archive it when the campaign identity changed.
+                reset_note = _reset_stale_checkpoint(root, spec_dict)
                 spec_path.write_text(yaml.safe_dump(spec_dict, sort_keys=False))
             except SpecError as exc:
                 launch_error = str(exc)
@@ -419,7 +460,9 @@ async def cmd_research(agent, arg: str) -> str:
             f"Root:   {spec_path.parent}\n\n"
             "The loop is running; progress streams below as it iterates.\n"
             "\\research status shows the checkpointed state,\n"
-            "\\research stop cancels the run, \\research mode off ends the mode." + dep_note
+            "\\research stop cancels the run, \\research mode off ends the mode."
+            + reset_note
+            + dep_note
         )
 
     pos, flags, errors = _flags(tokens)

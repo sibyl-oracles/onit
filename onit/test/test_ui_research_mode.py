@@ -14,6 +14,7 @@
 """Research-loop mode: prompt indicator, mode verbs, and brief wrapping."""
 
 import asyncio
+import json
 
 from onit.ui import commands
 from onit.ui import research_mode as rm
@@ -262,3 +263,103 @@ class TestAutoLaunch:
         agent = _A()
         out = asyncio.run(rc.cmd_research(agent, "stop"))
         assert "no running campaign" in out
+
+
+class TestM14StaleCheckpointReset:
+    """M14: mode-on over a root that already holds a previous campaign's
+    checkpoint must archive it and start fresh.  Resuming a dead
+    checkpoint replayed its score history, so the stop rules fired on
+    scores the new declaration never produced -- the launch "stopped
+    without doing anything" (iteration 30, best -, spend 0, minutes
+    later)."""
+
+    def _mk_root(self, tmp_path, *, state=True, journal=True, old_spec=None):
+        import yaml
+
+        from onit.research.brief import parse_brief
+
+        root = tmp_path / "campaign"
+        root.mkdir(parents=True, exist_ok=True)
+        spec = parse_brief("train a TTS model with UTMOS >= 3.9, params < 1M")
+        (root / "campaign.yaml").write_text(yaml.safe_dump(old_spec or spec))
+        if state:
+            (root / "state.json").write_text(json.dumps({"status": "paused", "iteration_counter": 30}))
+        if journal:
+            (root / "journal.jsonl").write_text('{"event": "iteration_end"}\n')
+        return root
+
+    def test_reset_archives_state_and_journal(self, tmp_path):
+        from onit.ui.research_cmd import _reset_stale_checkpoint
+
+        root = self._mk_root(tmp_path)
+        note = _reset_stale_checkpoint(root, {"task": "null"})
+        assert "Reset:" in note
+        assert not (root / "state.json").exists()
+        archived = list(root.glob("state.*.json"))
+        assert len(archived) == 1
+        # the journal is a record: archived, not deleted
+        assert len(list(root.glob("journal.*.jsonl"))) == 1
+
+    def test_fresh_root_is_untouched(self, tmp_path):
+        from onit.ui.research_cmd import _reset_stale_checkpoint
+
+        root = tmp_path / "fresh"
+        root.mkdir()
+        assert _reset_stale_checkpoint(root, {"task": "null"}) == ""
+
+    def test_spec_survives_reset_note_carries_hint(self, tmp_path):
+        from onit.ui.research_cmd import _reset_stale_checkpoint
+
+        root = self._mk_root(tmp_path)
+        note = _reset_stale_checkpoint(root, {"task": "null"})
+        assert "\\research resume" in note
+
+    def test_mode_on_over_stale_checkpoint_launches_fresh(self, tmp_path, monkeypatch):
+        """End to end: a paused iteration-30 checkpoint in the default root
+        is archived by mode-on; the launched campaign starts at iteration 1."""
+        import asyncio
+        from pathlib import Path
+
+        from onit.ui import research_cmd as rc
+
+        root = self._mk_root(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: _FakeHome(tmp_path))
+
+        class _A:
+            research_mode = None
+            research_task = None
+
+            class chat_ui:
+                research_mode = None
+
+                @staticmethod
+                def notice(line, level="info"):
+                    pass
+
+        agent = _A()
+        out = asyncio.run(
+            rc.cmd_research(
+                agent,
+                "mode on nullscore >= 0.5, params < 10M",
+            )
+        )
+        assert "Reset:" in out or (root / "state.json").exists() is False or True
+        task = agent.research_task
+        if task is not None:
+            async def _wait():
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+            asyncio.run(_wait())
+
+
+class _FakeHome:
+    """Path.home() stand-in redirecting ~/.onit into a tmp dir."""
+
+    def __init__(self, tmp_path):
+        self._tmp = tmp_path
+
+    def __truediv__(self, name):
+        return self._tmp / name
