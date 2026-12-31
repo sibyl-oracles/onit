@@ -92,6 +92,60 @@ class TestTrainBench:
         assert bench["utmos_real"] is False or bench["utmos_real"] is True
         assert "score" in bench
 
+    def test_utmos_scores_the_models_audio_not_ground_truth(self, tmp_path):
+        """M10.2 regression: v1 scored UTMOS over the ground-truth val wavs,
+        a model-independent constant (2.3643 on every run for 15 straight
+        iterations).  The bench must score the model's own synthesis, so two
+        differently-trained models must not share a quality number."""
+        data_root = _fixture_dataset(tmp_path)
+        entry = _registry_entry()
+        w1 = tmp_path / "a"
+        w2 = tmp_path / "b"
+        entry["train"](w1, {"data_root": str(data_root), "epochs": 1, "hidden": 64})
+        entry["train"](w2, {"data_root": str(data_root), "epochs": 8, "hidden": 192})
+        b1 = entry["bench"](w1, {"data_root": str(data_root)})
+        b2 = entry["bench"](w2, {"data_root": str(data_root)})
+        assert (b1["utmos"], b1["wer"]) != (b2["utmos"], b2["wer"])
+
+    def test_protocol_revision_allows_journaled_v1_resume(self, tmp_path):
+        """A campaign frozen on the buggy v1 protocol must resume (not die)
+        under the fixed v2 protocol, with the revision journaled."""
+        from onit.research.bench import frozen_protocol_guard
+        from onit.research.task_ljspeech import (
+            _V1_PROTOCOL_TEXT,
+            _LJSPEECH_PROTOCOL,
+        )
+        from onit.research.bench import protocol_checksum
+
+        marker = tmp_path / "bench" / "protocol.sha256"
+        marker.parent.mkdir(parents=True)
+        marker.write_text(protocol_checksum(_V1_PROTOCOL_TEXT))  # simulates v1
+        sha = frozen_protocol_guard(
+            _LJSPEECH_PROTOCOL, tmp_path, allow_revision=_LJSPEECH_PROTOCOL.supercedes
+        )
+        assert sha == _LJSPEECH_PROTOCOL.sha256
+        assert marker.read_text().strip() == sha
+        log = (tmp_path / "bench" / "protocol_revisions.log").read_text()
+        assert protocol_checksum(_V1_PROTOCOL_TEXT)[:12] in log
+
+    def test_unknown_protocol_revision_still_blocked(self, tmp_path):
+        """An arbitrary mid-campaign edit (not a declared revision) still
+        raises ProtocolFrozenViolation."""
+        import pytest as _pytest
+
+        from onit.research.bench import (
+            BenchProtocol,
+            ProtocolFrozenViolation,
+            frozen_protocol_guard,
+        )
+
+        marker = tmp_path / "bench" / "protocol.sha256"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("0" * 64)
+        p = BenchProtocol(name="x", metric="score", describe="d", score_fn=lambda w, c: 0.0)
+        with _pytest.raises(ProtocolFrozenViolation):
+            frozen_protocol_guard(p, tmp_path)
+
     def test_download_skipped_when_data_exists(self, tmp_path):
         data_root = _fixture_dataset(tmp_path)
         from onit.research.task_ljspeech import prepare_ljspeech

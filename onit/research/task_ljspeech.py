@@ -49,7 +49,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from onit.research.bench import BenchProtocol
+from onit.research.bench import BenchProtocol, protocol_checksum
 
 LJSPEECH_URL = "https://data.keithito.com/data/speech/LJSpeech-1.1.tar.bz2"
 
@@ -61,13 +61,15 @@ _VAL_STRIDE = 10
 # The frozen bench protocol text.  Changing any line invalidates every score
 # the task ever produced (frozen-protocol invariant, plan 6.5).
 _PROTOCOL_TEXT = """\
-tts-ljspeech frozen bench protocol (v1, frozen before iteration 1):
+tts-ljspeech frozen bench protocol (v2, frozen before the first v2 iteration):
   data:      LJSpeech-1.1, 24 kHz, utterance-id split (every 10th id -> val)
   model:     tiny FastSpeech-style acoustic predictor (duration head + mel head)
              under 1M parameters, CPU-trainable
-  quality:   UTMOSv2 predicted MOS on 16 val utterances (pkg utmosv2 when
-             installed; otherwise a mel-spectrogram proxy in [1, 5],
-             journaled as a proxy in the ledger notes)
+  synthesis: batch-1 mel prediction per val utterance, Griffin-Lim (24 it)
+             vocoder proxy -- the bench scores the MODEL's own audio
+  quality:   UTMOSv2 predicted MOS over the 16 synthesized val utterances
+             (pkg utmosv2 when installed; otherwise a mel-spectrogram proxy
+             in [1, 5], journaled as a proxy in the ledger notes)
   intel:     WER on the same 16 val utterances (jiwer + a small ASR when
              available; otherwise a character-error-rate proxy, journaled)
   speed:     RTF = synthesis wall time / audio seconds, CPU, batch 1, 8 samples
@@ -75,6 +77,9 @@ tts-ljspeech frozen bench protocol (v1, frozen before iteration 1):
              (WER above 0 and RTF above 1 are penalized linearly)
   constraints check: params_m, rtf, utmos and wer are recorded with every
              score in the ledger
+  v1 -> v2:  v1 scored UTMOS over the ground-truth validation wavs, which is
+             constant in the model (2.3643 on every run) and unlearnable;
+             v2 scores the model's synthesized audio instead.
 changing any line of this text invalidates every score ever produced (frozen).
 """
 
@@ -249,6 +254,43 @@ def _utmos_score(wavs: list[Any]) -> tuple[float, bool]:
     return sum(vals) / len(vals), False
 
 
+def _griffin_lim(mel: Any, n_iter: int = 24) -> Any:
+    """Reconstruct a waveform from a predicted log-mel (vocoder proxy).
+
+    The tiny model has no neural vocoder; Griffin-Lim on the inverted mel is
+    the honest DSP stand-in: the synthesized audio inherits every defect of
+    the predicted mel, so the bench's UTMOS/proxy score responds to model
+    quality instead of to the (constant) ground-truth recordings.
+    """
+    import torch
+
+    if mel.dim() == 3:
+        mel = mel[0]  # drop a leading batch dim
+    if mel.shape[0] != _N_MELS:
+        mel = mel.T  # canonical form: (N_MELS, T)
+    # invert the log-mel back to a linear spectrogram
+    freqs = torch.linspace(0, 22050 // 2, _N_FFT // 2 + 1)
+    mel_pts = torch.linspace(0, freqs[-1].item(), _N_MELS + 2)
+    fb = torch.zeros(_N_FFT // 2 + 1, _N_MELS)
+    for m in range(_N_MELS):
+        lo, mid, hi = mel_pts[m], mel_pts[m + 1], mel_pts[m + 2]
+        up = (freqs - lo) / (mid - lo)
+        down = (hi - freqs) / (hi - mid)
+        fb[:, m] = torch.clamp(torch.minimum(up, down), min=0.0)
+    # pseudoinverse of the analysis filterbank (fb: F x M -> pinv: M x F)
+    fb_pinv = torch.linalg.pinv(fb)  # (M, F)
+    # exp(mel) is (M, T): (T,M) @ (M,F) = (T,F), then transpose to (F, T)
+    spec = ((torch.exp(mel) - 1e-6).T @ fb_pinv).T.clamp(min=1e-9)  # (F, T)
+
+    phase = torch.exp(2j * torch.pi * torch.rand(spec.shape))
+    snd = torch.istft(spec * phase, _N_FFT, _HOP, window=torch.hann_window(_N_FFT))
+    window = torch.hann_window(_N_FFT)
+    for _ in range(n_iter):
+        est = torch.stft(snd, _N_FFT, _HOP, window=window, return_complex=True).abs()
+        snd = torch.istft(est.to(torch.complex64) * phase, _N_FFT, _HOP, window=window)
+    return snd.clamp(-1.0, 1.0)
+
+
 def _wer(refs: list[str], hyps: list[str]) -> tuple[float, bool]:
     """WER between reference and hypothesis text; returns (wer, is_real).
 
@@ -364,7 +406,13 @@ def _ljspeech_bench(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
     val_ids = val_ids[:_VAL_SAMPLES]
     wav_dir = dataset / "wavs"
 
-    # quality: UTMOSv2 over val wavs (or the journaled mel proxy)
+    # quality: UTMOSv2 over *synthesized* val audio (or the mel proxy).
+    # Scoring the ground-truth wavs here would make quality a constant the
+    # model can never move -- the M10 regression: utmos was identical
+    # (2.3643) for 15 straight iterations because the bench scored the
+    # dataset, not the model.  The tiny model has no vocoder; Griffin-Lim
+    # on the predicted mel is the vocoder proxy, so the score inherits
+    # every defect of the model's output.
     wavs = []
     refs = []
     for wid in val_ids:
@@ -376,7 +424,15 @@ def _ljspeech_bench(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
     if not wavs:
         raise RuntimeError("no validation wavs found -- data prep incomplete")
 
-    utmos, utmos_real = _utmos_score(wavs[:_VAL_SAMPLES])
+    # Synthesize the val utterances from the model (mel head -> Griffin-Lim)
+    # and score *those*: the model's own audio is what quality must measure.
+    synth_wavs = []
+    with torch.no_grad():
+        for wid, wav in zip(refs, wavs):
+            ids = torch.tensor([_text_to_ids(str(wid))], dtype=torch.long)
+            m_out, _dur = model(ids)
+            synth_wavs.append(_griffin_lim(m_out[0].detach()))
+    utmos, utmos_real = _utmos_score(synth_wavs[:_VAL_SAMPLES])
 
     # intelligibility: synthesize from the model's mel path and compare --
     # with no vocoder + ASR installed, the bench scores the duration path's
@@ -438,11 +494,35 @@ def _proxy_wer(model, wavs: list[Any]) -> tuple[float, bool]:
     return sum(errs) / len(errs), False
 
 
+# The v1 protocol text, verbatim: v1 scored UTMOS over the ground-truth val
+# wavs, a constant the model cannot influence (the M10.2 bench bug).  Its
+# checksum is declared in _LJSPEECH_PROTOCOL.supercedes so campaigns frozen
+# on v1 may resume under the fixed v2 protocol (journaled revision).
+_V1_PROTOCOL_TEXT = """\
+tts-ljspeech frozen bench protocol (v1, frozen before iteration 1):
+  data:      LJSpeech-1.1, 24 kHz, utterance-id split (every 10th id -> val)
+  model:     tiny FastSpeech-style acoustic predictor (duration head + mel head)
+             under 1M parameters, CPU-trainable
+  quality:   UTMOSv2 predicted MOS on 16 val utterances (pkg utmosv2 when
+             installed; otherwise a mel-spectrogram proxy in [1, 5],
+             journaled as a proxy in the ledger notes)
+  intel:     WER on the same 16 val utterances (jiwer + a small ASR when
+             available; otherwise a character-error-rate proxy, journaled)
+  speed:     RTF = synthesis wall time / audio seconds, CPU, batch 1, 8 samples
+  scoring:   score = utmos - 10 * max(0, wer) - 0.5 * max(0, rtf - 1.0)
+             (WER above 0 and RTF above 1 are penalized linearly)
+  constraints check: params_m, rtf, utmos and wer are recorded with every
+             score in the ledger
+changing any line of this text invalidates every score ever produced (frozen).
+"""
+
+
 _LJSPEECH_PROTOCOL = BenchProtocol(
     name="tts-ljspeech-v1",
     metric="score",
     describe=_PROTOCOL_TEXT,
     score_fn=lambda workdir, ctx: _ljspeech_bench(workdir, ctx)["score"],
+    supercedes=(protocol_checksum(_V1_PROTOCOL_TEXT),),
 )
 
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -52,12 +53,18 @@ class BenchProtocol:
         metric: str,
         describe: str,
         score_fn: ScoreFn,
+        *,
+        supercedes: tuple[str, ...] = (),
     ) -> None:
         self.name = name
         self.metric = metric
         self.describe = describe
         self.score_fn = score_fn
         self.sha256 = protocol_checksum(describe)
+        # Predecessor checksums this protocol version explicitly supersedes
+        # (a shipped bench-bug fix).  Resuming a campaign frozen on one of
+        # these is allowed and journaled; anything else is a violation.
+        self.supercedes = tuple(supercedes)
 
     def score(
         self, workdir: Path, ctx: dict[str, Any], *, expected_sha: str | None = None
@@ -97,18 +104,35 @@ class Ledger:
         return max(rows, key=lambda r: float(r["score"]))
 
 
-def frozen_protocol_guard(protocol: BenchProtocol, root: Path) -> str:
+def frozen_protocol_guard(
+    protocol: BenchProtocol, root: Path, *, allow_revision: tuple[str, ...] = ()
+) -> str:
     """Journal the protocol checksum once; thereafter require it to match.
 
     Returns the checksum.  Raises ProtocolFrozenViolation if the campaign
     already journaled a different checksum -- i.e. someone edited the bench
     mid-campaign, and no score produced after that may be compared.
+
+    Exception: an *explicit, code-shipped revision*.  ``allow_revision``
+    lists predecessor checksums the shipped code itself declares superseded
+    (e.g. a bench bug that scored ground truth instead of model output).
+    Resuming under a revised protocol re-arms the marker, journals
+    ``protocol_revised`` with both checksums, and leaves the old ledger rows
+    untouched -- scores from the old protocol are never compared as if they
+    came from the new one, because every ledger row carries its own
+    protocol_sha256.
     """
     marker = root / "bench" / "protocol.sha256"
     marker.parent.mkdir(parents=True, exist_ok=True)
     if marker.exists():
         recorded = marker.read_text().strip()
         if recorded and recorded != protocol.sha256:
+            if recorded in allow_revision:
+                marker.write_text(protocol.sha256)
+                rev = root / "bench" / "protocol_revisions.log"
+                with rev.open("a") as fh:
+                    fh.write(f"{time.time()}\t{recorded}\t->\t{protocol.sha256}\t{protocol.name}\n")
+                return protocol.sha256
             raise ProtocolFrozenViolation(
                 f"bench protocol was edited mid-campaign: journaled "
                 f"{recorded[:12]}, current {protocol.sha256[:12]}"

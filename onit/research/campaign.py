@@ -236,7 +236,17 @@ class CampaignController:
                         or _stable_target(self.spec.id, self.state.data["iteration_counter"]),
                     ),
                 )
-            frozen_protocol_guard(self._protocol, self.root)
+            frozen_protocol_guard(
+                self._protocol,
+                self.root,
+                # A shipped bench-bug fix may legitimately revise the frozen
+                # protocol: the predecessor checksums it supersedes are
+                # declared in code (protocol.supercedes), the revision is
+                # appended to bench/protocol_revisions.log, and old ledger
+                # rows keep their own protocol_sha256 so v1 scores are never
+                # silently compared against v2.
+                allow_revision=tuple(getattr(self._protocol, "supercedes", ()) or ()),
+            )
             self.state.journal(
                 "protocol_frozen",
                 name=self._protocol.name,

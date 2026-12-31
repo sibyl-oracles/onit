@@ -105,14 +105,18 @@ class NullCritic:
         ("quantization", "int8 weight-only QAT", 0.00),
     ]
 
-    # Levers keyed to constraint metrics (M10).  When an iteration violates
-    # e.g. utmos/wer, the next proposal prefers one of these so the search
-    # steers back inside the feasible region instead of rotating blindly.
+    # Levers keyed to constraint metrics (M10, M10.2).  When an iteration
+    # violates e.g. utmos/wer, the next proposal prefers one of these so the
+    # search steers back inside the feasible region instead of rotating
+    # blindly.  Each lever maps to a variable the tts-ljspeech train
+    # callable actually consumes (hidden / epochs / lr); proposing knobs the
+    # trainer ignores is how the loop spun 15 iterations with a frozen
+    # utmos=2.3643 and no progress.
     VIOLATION_LEVERS = [
-        ("quality_loss", "switch loss to a perceptual/UTMOS-aligned objective", 0.08),
-        ("wer_augment", "add spec-augment + stronger ASR-style regularization", 0.06),
-        ("distillation", "add Kokoro-82M teacher KD loss", 0.05),
-        ("depth", "reduce layers, widen channels", 0.01),
+        ("utmos", "quality: more training epochs", 0.08, {"epochs": 6}),
+        ("wer", "intelligibility: wider acoustic model", 0.06, {"hidden": 192}),
+        ("rtf", "speed: narrower acoustic model", 0.04, {"hidden": 96}),
+        ("params_m", "size: narrower acoustic model", 0.01, {"hidden": 96}),
     ]
 
     def __init__(self, spec: CampaignSpec, rotation: list[tuple[str, str, float]] | None = None):
@@ -133,14 +137,21 @@ class NullCritic:
         except (IndexError, KeyError, TypeError):
             violated = []
         if violated:
-            for variable, change, gain in self.VIOLATION_LEVERS:
+            lever = None
+            for variable, change, gain, extra in self.VIOLATION_LEVERS:
                 if not any(v in variable or variable in v for v in violated):
                     continue
+                lever = (variable, change, gain, extra)
                 break
+            if lever is not None:
+                variable, change, gain, extra = lever
+                proposal_params: dict[str, Any] = {"variable": variable, **extra}
             else:
                 variable, change, gain = self.rotation[n % len(self.rotation)]
+                proposal_params = {"variable": variable}
         else:
             variable, change, gain = self.rotation[n % len(self.rotation)]
+            proposal_params = {"variable": variable}
         reason = (
             f"rule table: {variable} targets the violated constraint"
             if violated
@@ -154,5 +165,5 @@ class NullCritic:
             "cost": "low",
             "risk_of_regression": "low",
             "how_to_measure": f"frozen bench {self.spec.metric}",
-            "params": {"variable": variable},
+            "params": proposal_params,
         }
