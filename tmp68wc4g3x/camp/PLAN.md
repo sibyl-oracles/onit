@@ -4,7 +4,7 @@
 
 - task: **null**
 - target: nullscore >= 0.75
-- status: **running**
+- status: **target_met** — nullscore=0.7500 >= 0.75
 
 ## Constraints
 
@@ -13,12 +13,12 @@
 ## Budget
 
 - max_iterations: 3 (used 3)
-- spend: {'gpu_hours': 0.02, 'usd': 0.0, 'wall_s': 6.922196583982441}
+- spend: {'gpu_hours': 0.03, 'usd': 0.0, 'wall_s': 11.609428833980928}
 - budget extensions granted: 0
 
 ## Current best
 
-- 0.6666666666666666 (iteration 2, metric nullscore)
+- 0.75 (iteration 3, metric nullscore)
 
 ## Strategy history
 
@@ -28,6 +28,7 @@ Each hypothesis the loop tried and its measured outcome.
 | --- | --- | --- | --- | --- |
 | 1 | lr | Let iteration 1 finish and capture baseline score before any knob changes | 0.5 | ok |
 | 2 | lr | iteration 3: lower learning rate (1e-3 -> 3e-4) (lr) | 0.6666666666666666 | ok |
+| 3 | epochs |  Increase training budget: run lr=0.001 for more epochs (train longer) since lr sweep alone plateaued at 0.667. | 0.75 | ok |
 
 ## Next recommended step
 
