@@ -48,10 +48,15 @@ from pathlib import Path
 
 from ..research.cli import _campaign_root as _cli_campaign_root
 
-# The default wall guard when the user did not pick one.  Long enough for the
-# null fixture to finish (it needs ~9 quick iterations) and short enough that
-# a forgotten session does not quietly own the machine for a day.
+# The default wall guard per run_campaign chunk when the user did not pick
+# one.  Not the campaign's budget -- the spec's ``budget.wall_clock`` (and the
+# stop conditions) own that.  A chunk that hits the guard checkpoints and is
+# auto-relaunched by the caller (see _run), so a training iteration that
+# outlives five minutes is measured, not abandoned at "paused" forever.
 DEFAULT_MAX_WALL_S = 300.0
+# Auto-relaunch bound: chunks per dispatch.  48 x 300 s = 4 h of continuous
+# progress before the run yields back to the user with a paused note.
+MAX_CHUNKS = 48
 
 USAGE = (
     "\\research run <campaign.yaml> [--root DIR] [--max-wall-s N]  "
@@ -587,9 +592,19 @@ async def cmd_research(agent, arg: str) -> str:
 
         return run_campaign(spec_path, root, max_wall_s=guard, progress=_sink)
 
-    # to_thread keeps the session's event loop \u2014 and typing \u2014 alive while the
-    # controller iterates on its own thread.
+    # M13: the guard is a UI courtesy, not the campaign's budget.  A chunk
+    # that returns "paused" on the guard is auto-relaunched here, on the
+    # worker thread, so one dispatch carries the campaign until a real stop
+    # condition fires (target met, budget exhausted, plateau pivot out of
+    # moves) instead of handing the user a "run \research run again" note
+    # every five minutes.  Each chunk checkpoints state.json, so an
+    # interruption anywhere still resumes exactly where it stopped.
     result = await asyncio.to_thread(_run)
+    if max_wall_s is None:
+        for _chunk in range(MAX_CHUNKS - 1):
+            if result.get("status") != "paused":
+                break
+            result = await asyncio.to_thread(_run)
 
     import json
 
@@ -598,8 +613,9 @@ async def cmd_research(agent, arg: str) -> str:
     note = ""
     if max_wall_s is None and result.get("status") == "paused":
         note = (
-            f"\n(Stopped by the {guard:.0f}s UI guard \u2014 the campaign is "
-            "checkpointed; run \\research run again to resume.)"
+            f"\n(Paused after {MAX_CHUNKS} guard-chunks "
+            f"({guard * MAX_CHUNKS / 3600:.1f} h of continuous progress) "
+            "\u2014 the campaign is checkpointed; run \\research run again to resume.)"
         )
     return (
         "Research campaign finished.\n"

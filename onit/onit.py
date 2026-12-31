@@ -1059,6 +1059,12 @@ class OnIt(BaseModel):
     # The owner the current pin belongs to, and the per-owner cache.
     _playbook_owner: Any = PrivateAttr(default=None)
     _playbook_by_owner: dict = PrivateAttr(default_factory=dict)
+    # The auto-launched research-loop task (Loop E, M8).  Private: an
+    # asyncio.Task must never be validated, serialized, or copied with the
+    # model -- validate_assignment rejects a bare attribute write on this
+    # model ("Object has no attribute 'research_task'"), so it is exposed
+    # through a property backed by the PrivateAttr.
+    _research_task: Any = PrivateAttr(default=None)
     data_path: str = Field(default="")
     template_path: str | None = Field(default=None)
     topic: str | None = Field(default=None)
@@ -1087,6 +1093,15 @@ class OnIt(BaseModel):
     @research_mode.setter
     def research_mode(self, value: Any) -> None:
         self._research_mode = value
+
+    @property
+    def research_task(self) -> Any:
+        """The auto-launched research campaign task (Loop E, M8)."""
+        return self._research_task
+
+    @research_task.setter
+    def research_task(self, value: Any) -> None:
+        self._research_task = value
 
     timeout: int | None = Field(default=None)
     show_logs: bool = Field(default=False)
