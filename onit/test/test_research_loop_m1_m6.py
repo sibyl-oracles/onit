@@ -759,6 +759,7 @@ class TestStalledCampaignVisibility:
             **over,
         )
 
+    @_requires_torch
     def test_orphaned_iteration_recovered_on_reload(self, tmp_path):
         """An iteration left status=running with a score (process died after
         the bench but before finish) is failed as orphaned when a fresh
@@ -783,6 +784,7 @@ class TestStalledCampaignVisibility:
         res = ctrl2.run(max_wall_s=100)
         assert res["iteration_counter"] == 3
 
+    @_requires_torch
     def test_heartbeat_written_each_iteration(self, tmp_path):
         ctrl = CampaignController(self._spec(), tmp_path / "c")
         ctrl.run(max_wall_s=100)
@@ -792,6 +794,7 @@ class TestStalledCampaignVisibility:
         journal = (tmp_path / "c" / "journal.jsonl").read_text()
         assert "heartbeat" in journal
 
+    @_requires_torch
     def test_report_flags_stale_running_campaign(self, tmp_path):
         ctrl = CampaignController(self._spec(), tmp_path / "c")
         ctrl.step()
@@ -813,6 +816,7 @@ class TestStalledCampaignVisibility:
         text2 = ctrl2.write_report().read_text()
         assert "not progressing" not in text2
 
+    @_requires_torch
     def test_report_lists_iterations(self, tmp_path):
         ctrl = CampaignController(self._spec(), tmp_path / "c")
         ctrl.run(max_wall_s=100)
