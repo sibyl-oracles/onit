@@ -1078,11 +1078,27 @@ class OnIt(BaseModel):
     # reaching PromptsMCPServer over the network. Set false when that server
     # runs a customized prompt rather than the one shipped here.
     prompt_in_process: bool = Field(default=True)
+
+    @property
+    def research_mode(self) -> Any:
+        """Research-loop mode for this session (see ``ui.research_mode``)."""
+        return self._research_mode
+
+    @research_mode.setter
+    def research_mode(self, value: Any) -> None:
+        self._research_mode = value
     timeout: int | None = Field(default=None)
     show_logs: bool = Field(default=False)
     # Show every intermediate AI turn in the text UI instead of folding
     # narration into one-line step markers (the web UI is unaffected).
     show_intermediate: bool = Field(default=False)
+    # Research-loop mode (Loop E).  Per-session UI state, so a private
+    # attribute like the playbook pin above: it must not be validated,
+    # serialized, or copied into the config on construction.  With
+    # validate_assignment=True, a bare ``agent.research_mode = ...`` on a
+    # pydantic model fails with "no such attribute"; PrivateAttr is the
+    # sanctioned way to hold it.
+    _research_mode: Any = PrivateAttr(default=None)
     stream: bool = Field(default=True)
     loop: bool = Field(default=False)
     period: float = Field(default=10.0)

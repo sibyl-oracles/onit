@@ -98,3 +98,35 @@ class TestPromptIndicator:
         assert p.startswith("⟳research·")
         assert "MOS >= 4.3" in p
         assert p.endswith("➤ ")
+
+
+class TestPydanticAgent:
+    """Regression: the real agent is a pydantic BaseModel with
+    validate_assignment=True, so a bare attribute write fails with
+    "no such attribute".  OnIt must accept mode writes via a private
+    attribute plus property."""
+
+    def test_mode_writes_on_pydantic_model(self):
+        from pydantic import BaseModel, ConfigDict, PrivateAttr
+
+        class _P(BaseModel):
+            model_config = ConfigDict(validate_assignment=True, arbitrary_types_allowed=True)
+            status: str = "idle"
+            _research_mode: object = PrivateAttr(default=None)
+
+            @property
+            def research_mode(self):
+                return self._research_mode
+
+            @research_mode.setter
+            def research_mode(self, v):
+                self._research_mode = v
+
+        agent = _P()
+        mode = rm.turn_on(agent, "UTMOSv2 >= 4.3, params < 1M, RTF < 1.0")
+        assert rm.get(agent) is mode
+        assert "UTMOSv2 >= 4.3" in mode.brief
+        assert rm.turn_off(agent) is True
+        assert rm.get(agent) is None
+        # The mode must not leak into serialization.
+        assert "research_mode" not in agent.model_dump()
