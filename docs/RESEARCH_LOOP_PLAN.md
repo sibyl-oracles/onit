@@ -130,6 +130,42 @@ Validation (`spec.py`) rejects specs without a numeric `target.metric`, a
 `goal`, and at least one hard constraint — those three make the loop
 well-posed.
 
+### 4.1 Warm start — improving an existing model instead of designing one
+
+`campaign.yaml` accepts an optional `base:` block. When present, Phases 1–2
+(design, dataset build) shrink to *verification* rather than creation:
+
+```yaml
+base:
+  repo: https://github.com/me/my-tts        # code + training recipe
+  weights: runs/ckpt-42.pt                  # optional starting checkpoint
+  arch: vits-8m                             # must satisfy constraints as-is
+  baseline_scores: bench/my_model_scores.yaml   # your model measured on the SAME protocol
+```
+
+Rules that make "start from my model, beat SOTA on all benchmarks" work:
+
+1. **Score the base model first, on your own ruler** (Phase 0.5). Published
+   scores from the original paper are never reused — hardware, splits and
+   metric versions differ. The baseline in the ledger is always a number
+   measured by `bench.py` under this campaign's frozen protocol.
+2. **Verify the base satisfies the hard constraints before iteration starts**
+   (params, RTF on the target hardware). If it doesn't, the campaign reports
+   the gap immediately instead of iterating for weeks on an infeasible base.
+3. **"Beats SOTA on all benchmarks" means all metrics in the SOTA table**,
+   each with its own measured baseline. The loop stops when *every* metric
+   row clears its goal; the controller treats metrics as a vector, and the
+   critic must propose changes that do not regress any row (a
+   Pareto-improvement requirement, or an explicit trade-off declaration the
+   user pre-approved in `stop:`).
+4. **One variable per iteration still applies** — fine-tuning the base with
+   small deltas (data mix, LR schedule, distillation, quantization-aware
+   training) is the natural iteration granularity and fits the ledger model
+   perfectly. Warm starts typically converge faster than cold campaigns.
+5. **The base is immutable.** Each iteration trains from a copy; the original
+   checkpoint and its measured baseline are frozen artifacts for the final
+   comparison and the `report.md`.
+
 ## 5. Phases
 
 ### Phase 0 — Scout (SOTA survey)
