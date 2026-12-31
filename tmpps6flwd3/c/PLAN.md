@@ -12,19 +12,21 @@
 
 ## Budget
 
-- max_iterations: 3 (used 1)
-- spend: {'gpu_hours': 0.0, 'usd': 0.0, 'wall_s': 0.0}
+- max_iterations: 3 (used 2)
+- spend: {'gpu_hours': 3.7e-05, 'usd': 0.0, 'wall_s': 3.0648027089919196}
 - budget extensions granted: 0
 
 ## Current best
 
-- none yet
+- 0.798759 (iteration 1, metric score)
 
 ## Strategy history
 
 Each hypothesis the loop tried and its measured outcome.
 
-_No hypotheses proposed yet._
+| iter | variable | change | score | status |
+| --- | --- | --- | --- | --- |
+| 1 | baseline_completion | Initialize the tiny TTS model with a stronger prior: raise embedding width and train longer only if params budget allows—otherwise first run baseline to completion to get a signal | 0.798759 | constraint_violation |
 
 ## Next recommended step
 
