@@ -133,20 +133,37 @@ class CampaignController:
             **metrics,
         )
 
+    # Constraint keys the controller can check numerically, and the ledger
+    # metric each maps to.  ``utmos``/``wer`` arrive with the M7 real task;
+    # ``params``/``rtf`` with the M6 tiny task and the null fixture.
+    _METRIC_KEYS = ("params", "rtf", "utmos", "wer")
+    _METRIC_FIELD = {"params": "params_m", "rtf": "rtf", "utmos": "utmos", "wer": "wer"}
+
     def _constraint_violations(self, metrics: dict[str, Any]) -> list[str]:
-        """Hard-constraint check from the plan: params/rtf must hold."""
+        """Hard-constraint check from the plan: every pinned constraint with a
+        measurable metric must hold -- params, rtf, utmos and wer (M7)."""
         violations: list[str] = []
-        for key in ("params", "rtf"):
+        for key in self._METRIC_KEYS:
             text = self.spec.constraints.get(key)
             if not text:
                 continue
+            field = self._METRIC_FIELD[key]
+            if field not in metrics:
+                continue
+            value = float(metrics[field])
+            # 'WER less than 3%' / 'wer < 3 %' -> '< 0.03': a trailing percent
+            # divides the cap by 100 so prose and metrics are comparable.
             import re as _re
 
-            m = _re.fullmatch(r"\s*(<=|>=|<|>)\s*([\d.]+)\s*M?\s*", str(text))
-            if not m or key.replace("params", "params_m") not in metrics:
+            m = _re.fullmatch(r"\s*(<=|>=|<|>)\s*([\d.]+)\s*(%|M)?\s*", str(text), _re.IGNORECASE)
+            if not m:
                 continue
-            op, cap = m.group(1), float(m.group(2))
-            value = metrics.get("params_m" if key == "params" else "rtf")
+            op, cap, unit = m.group(1), float(m.group(2)), (m.group(3) or "").lower()
+            if unit == "M":
+                cap *= 1e6 if field != "params_m" else 1.0  # params_m is already in M
+                cap = float(m.group(2))  # keep the M cap in the params_m scale
+            elif unit == "%":
+                cap /= 100.0
             ok = {
                 "<": value < cap,
                 "<=": value <= cap,
@@ -351,7 +368,9 @@ class CampaignController:
             try:
                 detail = self.task["bench"](workdir, bench_ctx)
                 metrics = {
-                    k: detail[k] for k in ("params_m", "rtf", "quality", "held_ce") if k in detail
+                    k: detail[k]
+                    for k in ("params_m", "rtf", "quality", "held_ce", "utmos", "wer")
+                    if k in detail
                 }
                 # Constraint check (plan 6.5): a hard-constraint violation is
                 # journaled and the iteration is failed regardless of score.

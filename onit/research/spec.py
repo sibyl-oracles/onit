@@ -18,7 +18,7 @@ from typing import Any
 import yaml
 
 # Goal strings: ">= 4.3", "<= 1.0", "> 0.5", "< 1.0", "== 0.9"
-_GOAL_RE = re.compile(r"^(>=|<=|>|<|==)\s*(-?\d+(?:\.\d+)?)$")
+_GOAL_RE = re.compile(r"^(>=|<=|>|<|==)\s*(-?\d+(?:\.\d+)?)\s*(%|M|m)?$")
 
 _OPS = {
     ">=": lambda a, b: a >= b,
@@ -170,7 +170,13 @@ def _parse_goal(text: Any) -> Goal:
     m = _GOAL_RE.fullmatch(str(text).strip())
     if not m:
         raise SpecError(f"target.goal: {text!r} is not a numeric goal like '>= 4.3'")
-    return Goal(op=m.group(1), value=float(m.group(2)))
+    value = float(m.group(2))
+    unit = (m.group(3) or "").lower()
+    if unit == "%" and value > 1.0:
+        # '< 3%' as a goal means the same number the constraint check uses
+        # (fraction scale); goals on percent-scale metrics keep the value.
+        value = value / 100.0
+    return Goal(op=m.group(1), value=value)
 
 
 def validate_hypothesis(hypothesis: dict[str, Any], spec: CampaignSpec) -> None:

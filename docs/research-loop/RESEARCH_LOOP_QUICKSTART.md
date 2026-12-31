@@ -40,26 +40,49 @@ Start onit's text UI, then:
 ⟳research·train a TTS model with MOS >= 4.3… ✎
 ```
 
-**Step 3 — talk. Onit does the rest.** Anything you type becomes a research
-brief: the model restates the goal for confirmation, writes the campaign
-spec, starts the loop, and iterates — propose one change → train under the
-budget sandbox → score on the frozen bench → record — until the target beats
-the SOTA or a stop condition fires. It tells you which stop fired and where
-the artifacts are.
+**Step 3 — that's it: the loop starts itself.** A brief with a parsable goal
+and constraints (`metric >= value, params < NM, RTF < 1.0, WER < 3%`) is
+translated into a `campaign.yaml` on mode-on and the campaign is launched
+immediately on a worker task — no shepherding, no "now say start". The
+campaign root is the usual `~/.onit/research/<campaign-id>/` (the id is a
+slug of the brief's first words), and progress streams into the chat as the
+loop iterates:
 
 ```
-⟳research·… ok, start the loop
+Research-loop mode ON -- campaign auto-launched.
+Goal:   train a TTS model with UTMOSv2 >= 4.3, params < 1M, RTF < 1.0, WER less than 3%, use LJSpeech
+Spec:   /home/you/.onit/research/train-a-tts-model/campaign.yaml
+Task:   tts-ljspeech  target utmos >= 4.3
+
 ℹ  research: iteration 1 started (iter-1)
 ℹ  research: iteration 1 score=4.21 not better than best 4.25 [0.31 gpu-h, 41m]
-⟳research·… campaign tts-edge-v1 running · 12 iterations · best 4.35 · on_plateau
 ```
+
+Two control verbs while it runs:
+
+```
+\research status            checkpointed state, best, spend (safe mid-run)
+\research stop              cancel the loop (state is checkpointed; \research run resumes)
+\research mode off          back to plain chat -- also cancels a running loop
+```
+
+A brief **without** a parsable `metric op value` keeps the old chat-driven
+behavior — mode-on says `Auto-launch skipped: <why>` and each message you
+type is routed to the model as a research brief instead.
+
+**Step 4 — talk. Onit does the rest.** While mode is on, each message is
+routed to the model as a research brief: it restates the goal for
+confirmation, adjusts the campaign, and iterates — propose one change →
+train under the budget sandbox → score on the frozen bench → record —
+until the target beats the SOTA or a stop condition fires. It tells you
+which stop fired and where the artifacts are.
 
 Every loop event — iteration start, score (with new-best flag, spend and
 elapsed time), sandbox kills and constraint violations, and the final stop
 condition — prints to the chat as it happens; the run is never silent
 between start and finish.
 
-**Step 4 — check on it (works while mode is on):**
+**Step 5 — check on it (works while mode is on):**
 
 ```
 \research status            current phase, iteration, best score, spend
@@ -70,6 +93,8 @@ between start and finish.
 That's it. The model owns the judgment; the controller code owns the loop
 invariants (§5), so "onit does the rest" does not mean "onit is free to
 loosen its own constraints."
+
+---
 
 ### 1.1 Prefer explicit control? `\research run` takes a spec file
 

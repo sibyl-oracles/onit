@@ -130,3 +130,135 @@ class TestPydanticAgent:
         assert rm.get(agent) is None
         # The mode must not leak into serialization.
         assert "research_mode" not in agent.model_dump()
+
+
+class TestAutoLaunch:
+    """M8: mode on with a parsable brief writes the spec and starts the loop
+    on a worker task; mode off cancels it."""
+
+    def test_on_parsable_brief_auto_launches(self):
+        import asyncio
+
+        from onit.ui import research_cmd as rc
+
+        class _A:
+            research_mode = None
+            research_task = None
+
+            class chat_ui:
+                research_mode = None
+
+                @staticmethod
+                def notice(line, level="info"):
+                    pass
+
+        agent = _A()
+        out = asyncio.run(rc.cmd_research(agent, "mode on nullscore >= 0.5, params < 10M"))
+        assert "auto-launched" in out
+        assert agent.research_task is not None
+        task = agent.research_task
+
+        async def _wait():
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+        asyncio.run(_wait())
+        assert task.done()
+        # the spec landed in ~/.onit/research/<id>/campaign.yaml
+        from pathlib import Path
+
+        candidates = sorted((Path.home() / ".onit" / "research").glob("*/campaign.yaml"))
+        assert any("nullscore" in str(c) for c in candidates)
+
+    def test_on_unparsable_brief_stays_chat_driven(self):
+        import asyncio
+
+        from onit.ui import research_cmd as rc
+
+        class _A:
+            research_mode = None
+            research_task = None
+
+            class chat_ui:
+                research_mode = None
+
+                @staticmethod
+                def notice(line, level="info"):
+                    pass
+
+        agent = _A()
+        out = asyncio.run(rc.cmd_research(agent, "mode on make it great"))
+        assert "mode ON" in out
+        assert "Auto-launch skipped" in out
+        assert "no parsable" in out
+        assert agent.research_task is None
+
+    def test_mode_off_cancels_running_loop(self):
+        import asyncio
+
+        from onit.ui import research_cmd as rc
+
+        class _A:
+            research_mode = None
+            research_task = None
+
+            class chat_ui:
+                research_mode = None
+
+                @staticmethod
+                def notice(line, level="info"):
+                    pass
+
+        agent = _A()
+
+        async def scenario():
+            await rc.cmd_research(agent, "mode on nullscore >= 0.5, params < 10M")
+            task = agent.research_task
+            out = await rc.cmd_research(agent, "mode off")
+            return out, task
+
+        out, task = asyncio.run(scenario())
+        assert "cancelled" in out
+        assert task.cancelled() or task.done()
+
+    def test_stop_cancels_running_loop(self):
+        import asyncio
+
+        from onit.ui import research_cmd as rc
+
+        class _A:
+            research_mode = None
+            research_task = None
+
+            class chat_ui:
+                research_mode = None
+
+                @staticmethod
+                def notice(line, level="info"):
+                    pass
+
+        agent = _A()
+
+        async def scenario():
+            await rc.cmd_research(agent, "mode on nullscore >= 0.5, params < 10M")
+            out = await rc.cmd_research(agent, "stop")
+            return out
+
+        out = asyncio.run(scenario())
+        assert "cancelling" in out
+
+    def test_stop_with_no_loop(self):
+        import asyncio
+
+        from onit.ui import research_cmd as rc
+
+        class _A:
+            research_mode = None
+            chat_ui = None
+            research_task = None
+
+        agent = _A()
+        out = asyncio.run(rc.cmd_research(agent, "stop"))
+        assert "no running campaign" in out

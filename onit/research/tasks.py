@@ -1,7 +1,7 @@
 """Task registry (M6): a campaign names a task; the registry supplies the
 train/bench callables and the frozen bench protocol.
 
-Two tasks ship:
+Three tasks ship:
   - ``null``     the M0 deterministic fixture (no torch needed);
   - ``tts-tiny`` a REAL neural task: a torch GRU vocoder-mel predictor trained
     on synthetic data, sized to the campaign constraints (<10M params,
@@ -9,6 +9,11 @@ Two tasks ship:
     sandbox, frozen bench, ledger -- is exercised against an actual model
     with actual gradient descent, not only against a hash.  It is a proxy
     for real TTS: the bench measures the proxy metric the spec froze.
+  - ``tts-ljspeech`` (M7, onit/research/task_ljspeech.py) the real TTS task:
+    LJSpeech data prep, a tiny FastSpeech-style predictor under 1M params,
+    and a bench that scores UTMOSv2 (or a journaled proxy), WER (or a
+    journaled proxy) and CPU RTF.  Registered lazily on first get_task()
+    so the module's torch/data imports stay out of the null path.
 
 The registry is deliberately small: a new task is one entry here plus its
 train/bench callables.  Everything else (controller, critic schema, sandbox,
@@ -48,7 +53,14 @@ def register(
 
 def get_task(name: str) -> dict[str, Any]:
     if name not in REGISTRY:
-        raise KeyError(f"unknown task {name!r}; registered: {sorted(REGISTRY)}")
+        # M7: the real TTS task registers on first request, so a campaign
+        # naming ``tts-ljspeech`` works without any other import site.
+        if name == "tts-ljspeech":
+            from onit.research.task_ljspeech import register_ljspeech
+
+            register_ljspeech()
+        if name not in REGISTRY:
+            raise KeyError(f"unknown task {name!r}; registered: {sorted(REGISTRY)}")
     return REGISTRY[name]
 
 

@@ -162,6 +162,30 @@ def _progress_line(event: dict) -> str | None:
     return None
 
 
+def _make_sink(chat_ui, ui_loop):
+    """A progress sink that hops controller-thread events onto the UI loop.
+
+    Fire and forget: a UI that cannot print must never break a campaign.
+    """
+
+    def _sink(event: dict) -> None:
+        if chat_ui is None:
+            return
+        line = _progress_line(event)
+        if line is None:
+            return
+
+        def _show() -> None:
+            try:
+                chat_ui.notice(line, level="info")
+            except Exception:
+                pass
+
+        ui_loop.call_soon_threadsafe(_show)
+
+    return _sink
+
+
 async def cmd_research(agent, arg: str) -> str:
     """Entry point for the text UI's ``\\research`` command."""
     verb, tokens = _parse(arg)
@@ -172,12 +196,27 @@ async def cmd_research(agent, arg: str) -> str:
             "the session.\n" + USAGE
         )
 
-    if verb in ("run", "status", "report", "mode"):
+    if verb in ("run", "status", "report", "mode", "stop"):
         pass
     elif verb == "error":
         return "\\research: " + (tokens[0] if tokens else "bad arguments")
     else:
         return f"\\research: unknown command '{verb}'.\n{USAGE}"
+
+    # -- stop ---------------------------------------------------------------
+    # Cancels the auto-launched loop task (M8).  The controller checkpoints
+    # state.json after every step, so the campaign resumes with \research run.
+    if verb == "stop":
+        task = getattr(agent, "research_task", None) if agent is not None else None
+        if task is None:
+            return "\\research stop: no running campaign to stop."
+        if task.done():
+            return "\\research stop: the campaign already finished."
+        task.cancel()
+        return (
+            "\\research stop: cancelling the campaign.\n"
+            "State is checkpointed; \\research run <spec> resumes it."
+        )
 
     # -- mode --------------------------------------------------------------
     # Research-loop mode is session state, not a campaign run: it flips the
@@ -196,6 +235,19 @@ async def cmd_research(agent, arg: str) -> str:
             if _rm.turn_off(agent):
                 if getattr(agent, "chat_ui", None) is not None:
                     agent.chat_ui.research_mode = None
+                # M8: a mode-off with an auto-launched loop running cancels
+                # it -- mode off means "I am done with this research loop",
+                # and a silently-running campaign behind a plain prompt is
+                # not what the user asked for.  State stays checkpointed.
+                task = getattr(agent, "research_task", None)
+                if task is not None and not task.done():
+                    task.cancel()
+                    agent.research_task = None
+                    return (
+                        "Research-loop mode OFF. Loop cancelled (state is "
+                        "checkpointed; \\research run <spec> resumes it). "
+                        "Prompt back to the plain one."
+                    )
                 return "Research-loop mode OFF. Prompt back to the plain one."
             return "Research-loop mode was already off."
         if switch != "on":
@@ -210,15 +262,95 @@ async def cmd_research(agent, arg: str) -> str:
         mode = _rm.turn_on(agent, brief)
         if getattr(agent, "chat_ui", None) is not None:
             agent.chat_ui.research_mode = mode
+
+        # M8 auto-launch: when the brief carries a parsable goal + constraints,
+        # mode-on writes the campaign spec and starts the loop immediately --
+        # the user stated the problem, the loop runs; they no longer have to
+        # shepherd the model through "now write the spec, now run it".  A
+        # brief that does not parse keeps the old chat-driven behavior (the
+        # preamble routes prose to the model) and reports why.
+        launch_error = ""
+        spec_path = None
+        chat_ui = getattr(agent, "chat_ui", None)
+        if chat_ui is not None:
+            from ..research.brief import parse_brief
+            from ..research.spec import SpecError
+
+            try:
+                spec_dict = parse_brief(brief)
+                import yaml
+
+                root = Path.home() / ".onit" / "research" / spec_dict["id"]
+                root.mkdir(parents=True, exist_ok=True)
+                spec_path = root / "campaign.yaml"
+                spec_path.write_text(yaml.safe_dump(spec_dict, sort_keys=False))
+            except SpecError as exc:
+                launch_error = str(exc)
+                spec_path = None
+
+        if spec_path is None:
+            return (
+                "Research-loop mode ON.\n"
+                f"Goal:   {brief}\n\n"
+                + (
+                    f"Auto-launch skipped: {launch_error}\n"
+                    "State the goal as 'metric >= value, params < NM, ...' or\n"
+                    "run '\\research run <campaign.yaml>' with a hand-written\n"
+                    "spec.\n\n"
+                    if launch_error
+                    else ""
+                )
+                + "Now just state the problem and constraints in plain prose -- each\n"
+                "message is sent to the model as a research brief, and the model\n"
+                "writes the campaign spec, runs the loop and iterates until the\n"
+                "target beats the SOTA or a stop condition fires.\n"
+                "The prompt shows the mode and the goal while it is on.\n"
+                "\\research mode off ends it."
+            )
+
+        # The loop runs on a worker thread; the task handle lives on the agent
+        # so \research stop / mode off can cancel it.  Progress streams to the
+        # UI through the same sink \research run uses.
+        import asyncio
+
+        ui_loop = asyncio.get_running_loop()
+        sink = _make_sink(chat_ui, ui_loop)
+
+        def _run():
+            from ..research.campaign import run_campaign
+
+            return run_campaign(spec_path, str(spec_path.parent), progress=sink)
+
+        task = asyncio.create_task(asyncio.to_thread(_run))
+        agent.research_task = task
+
+        def _done(fut) -> None:
+            # Surface a crashed loop in the UI; a cancelled one is the user
+            # stopping it and needs no message.
+            if fut.cancelled():
+                return
+            exc = fut.exception()
+            if exc is not None and chat_ui is not None:
+                try:
+                    chat_ui.notice(f"research: loop crashed -- {exc}", level="error")
+                except Exception:
+                    pass
+
+        task.add_done_callback(_done)
+
+        parsed = None
+        from ..research.spec import CampaignSpec
+
+        parsed = CampaignSpec.from_dict(__import__("yaml").safe_load(spec_path.read_text()))
         return (
-            "Research-loop mode ON.\n"
-            f"Goal:   {brief}\n\n"
-            "Now just state the problem and constraints in plain prose -- each\n"
-            "message is sent to the model as a research brief, and the model\n"
-            "writes the campaign spec, runs the loop and iterates until the\n"
-            "target beats the SOTA or a stop condition fires.\n"
-            "The prompt shows the mode and the goal while it is on.\n"
-            "\\research mode off ends it."
+            "Research-loop mode ON -- campaign auto-launched.\n"
+            f"Goal:   {brief}\n"
+            f"Spec:   {spec_path}\n"
+            f"Task:   {parsed.task}  target {parsed.metric} {parsed.goal}\n"
+            f"Root:   {spec_path.parent}\n\n"
+            "The loop is running; progress streams below as it iterates.\n"
+            "\\research status shows the checkpointed state,\n"
+            "\\research stop cancels the run, \\research mode off ends the mode."
         )
 
     pos, flags, errors = _flags(tokens)
@@ -272,25 +404,13 @@ async def cmd_research(agent, arg: str) -> str:
     # Live progress (Loop E in the text UI): while the controller iterates on
     # its worker thread, each iteration is echoed into the session like an
     # ordinary run event -- the user sees the loop move instead of a silent
-    # block.  The sink hops threads via loop.call_soon_threadsafe, because
-    # run_campaign runs on a worker thread and the UI owns the loop.
+    # block.  The sink hops threads because run_campaign runs on a worker
+    # thread and the UI owns the loop.
     chat_ui = getattr(agent, "chat_ui", None) if agent is not None else None
+    import asyncio
+
     ui_loop = asyncio.get_running_loop()
-
-    def _sink(event: dict) -> None:
-        if chat_ui is None:
-            return
-        line = _progress_line(event)
-        if line is None:
-            return
-
-        def _show() -> None:
-            try:
-                chat_ui.notice(line, level="info")
-            except Exception:
-                pass
-
-        ui_loop.call_soon_threadsafe(_show)
+    _sink = _make_sink(chat_ui, ui_loop)
 
     def _run():
         from ..research.campaign import run_campaign
