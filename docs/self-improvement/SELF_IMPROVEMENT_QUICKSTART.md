@@ -8,7 +8,7 @@
 > immature**: the code exists and the tests pass, the A/B on the frozen holdout
 > has not been run, and it is not the current focus. The current focus is the
 > **research loop** (Loop E), which improves a *target task or model* — see
-> [`RESEARCH_LOOP_QUICKSTART.md`](RESEARCH_LOOP_QUICKSTART.md).
+> [`RESEARCH_LOOP_QUICKSTART.md`](../research-loop/RESEARCH_LOOP_QUICKSTART.md).
 
 **Date**: October 24, 2026 · **Status**: the machinery is built and the
 measurement works. The loop has **not** been shown to win, and this
@@ -31,8 +31,8 @@ guide is written so that it cannot be mistaken for a win.
 the standing gap assessment. [`SELF_IMPROVEMENT_GAPS.md`](SELF_IMPROVEMENT_GAPS.md)
 For the **task-level** research loop (onit designs, trains, benchmarks and
 iterates on an ML system — e.g. an edge TTS model — until a numeric target is
-met), see [`RESEARCH_LOOP_PLAN.md`](RESEARCH_LOOP_PLAN.md) and
-[`RESEARCH_LOOP_QUICKSTART.md`](RESEARCH_LOOP_QUICKSTART.md).
+met), see [`RESEARCH_LOOP_PLAN.md`](../research-loop/RESEARCH_LOOP_PLAN.md) and
+[`RESEARCH_LOOP_QUICKSTART.md`](../research-loop/RESEARCH_LOOP_QUICKSTART.md).
 
 ---
 

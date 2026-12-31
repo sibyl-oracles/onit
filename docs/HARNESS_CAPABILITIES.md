@@ -3,7 +3,7 @@
 **Status**: **All six phases implemented** (see §3.5, §4.4, §5.4, §6.6, §7.5 and §8.4).
 **Date**: August 2026 · *Revised August 09, 2026 — reconciled with a second review (§11); Phases 1 and 3 shipped. Revised August 18, 2026 — Phase 2 shipped (§4.4), then Phase 6 (§8.4), then Phase 4 (§6.6); **Phase 0.5 complete**. Revised August 19, 2026 — Phase 5 shipped behind a default-off flag (§7.5); its benchmark gate is **not** yet passed.*
 **Source**: [Six Agent Harness Capabilities for Higher Model Performance](https://developer.nvidia.com/blog/six-agent-harness-capabilities-for-higher-model-performance/) (NVIDIA, NOOA framework)
-**Companion**: [`docs/self-improvement/SELF_IMPROVEMENT_PLAN.md`](docs/self-improvement/SELF_IMPROVEMENT_PLAN.md) — Phases 1–4 and 6 here are
+**Companion**: [`docs/self-improvement/SELF_IMPROVEMENT_PLAN.md`](self-improvement/SELF_IMPROVEMENT_PLAN.md) — Phases 1–4 and 6 here are
 that plan's **Phase 0.5**. Its §1.1 explains why they must land before its baseline is
 pinned. Schedule from there, not from this document alone.
 
@@ -37,7 +37,7 @@ code-as-action with a **sandboxed interpreter** instead of a shared heap.
 ### Build order
 
 Ordered by (payoff ÷ effort), not by the article's numbering. Phases 1–4 and 6 together
-are **Phase 0.5** of [`docs/self-improvement/SELF_IMPROVEMENT_PLAN.md`](docs/self-improvement/SELF_IMPROVEMENT_PLAN.md#L519) — they must all land
+are **Phase 0.5** of [`docs/self-improvement/SELF_IMPROVEMENT_PLAN.md`](self-improvement/SELF_IMPROVEMENT_PLAN.md#L519) — they must all land
 before that plan pins its baseline, because each one changes a metric it records:
 
 ```
@@ -1043,9 +1043,9 @@ biggest architectural gap." Recorded here are the differences that changed this 
 ### 11.1 What it got right that this document missed
 
 **A long-term memory subsystem, ranked #1.** This document treated
-[`docs/self-improvement/SELF_IMPROVEMENT_PLAN.md`](docs/self-improvement/SELF_IMPROVEMENT_PLAN.md) as a footnote in Phase 6; the second review
+[`docs/self-improvement/SELF_IMPROVEMENT_PLAN.md`](self-improvement/SELF_IMPROVEMENT_PLAN.md) as a footnote in Phase 6; the second review
 made it the headline, and it was right to. The convergence is real —
-[`docs/self-improvement/SELF_IMPROVEMENT_PLAN.md`](docs/self-improvement/SELF_IMPROVEMENT_PLAN.md#L519) already specifies `onit/learn/recall.py`
+[`docs/self-improvement/SELF_IMPROVEMENT_PLAN.md`](self-improvement/SELF_IMPROVEMENT_PLAN.md#L519) already specifies `onit/learn/recall.py`
 and `onit/learn/playbook.py`, and [`trajectory.py:188`](../onit/learn/trajectory.py#L165)
 already carries `learned_context` with `playbook_version` and `episodes_used`, wired for
 exactly this.

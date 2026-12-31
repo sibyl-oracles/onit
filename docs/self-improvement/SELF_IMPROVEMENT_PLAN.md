@@ -19,7 +19,7 @@ and the eval runner exists. §5.2 records what was broken, what it now does, and
 the three pre-existing bugs found on the way. The A/B is still unrun — it now
 can be run.*
 *Previous revisions: August 20, 2026 (Phase 0.5 closed out) · August 09, 2026.*
-**Companions**: [`HARNESS_CAPABILITIES.md`](HARNESS_CAPABILITIES.md) — the harness track,
+**Companions**: [`HARNESS_CAPABILITIES.md`](../HARNESS_CAPABILITIES.md) — the harness track,
 now complete. [`SELF_IMPROVEMENT_GAPS.md`](SELF_IMPROVEMENT_GAPS.md) — the standing gap
 assessment against `main`; §3 and §8 here are kept consistent with it, and where the two
 differ this document carries the reason why.
@@ -90,7 +90,7 @@ the baseline is frozen.** See §1.1 — this reordered the plan, and the harness
 stopped moving.
 
 The fourth thesis, added August 20: **the cheapest outcome signal in the system is one
-already being computed and thrown away.** [`verify.py`](../onit/model/serving/verify.py)
+already being computed and thrown away.** [`verify.py`](../../onit/model/serving/verify.py)
 fact-checks every finished answer by default, and its verdict is already sitting in each
 trajectory's `metrics` blob. `derive_signals()` now reads it. Meanwhile the human rating
 path has been wired for weeks and used **zero** times across 1,010 tasks. Unlabeled
@@ -148,7 +148,7 @@ constraints the implementation must respect:
 > been understated: the drift it predicted has already landed inside the recorded corpus
 > (§3, gap 6). The rule outlives the schedule that motivated it.
 
-A separate analysis ([`HARNESS_CAPABILITIES.md`](HARNESS_CAPABILITIES.md)) scored OnIt
+A separate analysis ([`HARNESS_CAPABILITIES.md`](../HARNESS_CAPABILITIES.md)) scored OnIt
 against NVIDIA's NOOA capability list and proposed six harness changes: typed I/O,
 model-callable context APIs, loop-policy config, a tool-result store, code-as-action, and
 explicit run state. Two independent reviews of that article converged on the same gaps,
@@ -196,7 +196,7 @@ independently and land on this plan's own gap list:
   model-written memory. Loop A and Loop B are the *learned* version of the same idea. They
   must share one on-disk root and one path-jail — see §4.0.
 - **H1 (typed I/O)** fixes two live bugs that corrupt Layer 0's own data: `outputSchema` is
-  captured at [`lib/tools.py:182`](../onit/lib/tools.py#L397), never read, and shipped
+  captured at [`lib/tools.py:182`](../../onit/lib/tools.py#L397), never read, and shipped
   inside the `tools=` payload where it is not a valid field; and the disabled iteration cap
   lets `turn_count` run unbounded.
 
@@ -422,22 +422,22 @@ An honest audit. Findings are file-referenced so they can be verified.
 
 | Asset | Location | Why it matters |
 |---|---|---|
-| Rich per-run telemetry | [`TurnMetrics`](../onit/model/serving/chat.py#L319) — turns, tool calls, prefill/decode split, compactions, peak prompt tokens | Free efficiency features for the reward model — already computed |
-| Benchmark harness | [`benchmarks/run.py`](../benchmarks/run.py#L31) — Inspect-AI: gsm8k, humaneval, mbpp, bigcodebench + METR time-horizon layer | **The fitness function** — the single biggest head start, but aimed at the model rather than the scaffold. See gap 5 |
-| Answer verifier | [`verify.py`](../onit/model/serving/verify.py) — fact-checks the finished answer against the evidence that produced it; on by default | **An outcome signal that already runs**, already recorded per task and not yet read. See gap 3 |
-| Explicit run state | [`RunState`](../onit/model/serving/state.py#L90), [`ResultStore`](../onit/model/serving/results.py), [harness tools](../onit/model/serving/harness.py) | Phase 0.5 (H2/H4/H6). `stop_reason` is the signal metrics cannot supply |
-| LLM-as-judge | [`benchmarks/scorers/onit_judge.py`](../benchmarks/scorers/onit_judge.py) | Quality gate for open-ended tasks |
-| Results ledger | [`benchmarks/RESULTS.md`](../benchmarks/RESULTS.md) | Where promotion evidence gets written |
-| MCP tool discovery | [`discover_tools()`](../onit/lib/tools.py#L441), [`ToolRegistry`](../onit/type/tools.py#L824) | Skills can ship as an MCP server — no new plumbing concept |
-| Containment | [`command_policy.py`](../onit/mcp/servers/tasks/os/bash/command_policy.py), `installs_sealed()`, [`container_launcher.py`](../onit/container_launcher.py) | Sandbox for validating self-generated code already exists |
-| Prompt templating | [`build_assistant_instruction()`](../onit/mcp/prompts/prompts.py#L57) with YAML `template_path` override | Evolved prompts have a place to land |
-| Session index / ownership | [`sessions.py`](../onit/sessions.py), `get_session_owner()` | Per-user memory scoping is already possible |
+| Rich per-run telemetry | [`TurnMetrics`](../../onit/model/serving/chat.py#L319) — turns, tool calls, prefill/decode split, compactions, peak prompt tokens | Free efficiency features for the reward model — already computed |
+| Benchmark harness | [`benchmarks/run.py`](../../benchmarks/run.py#L31) — Inspect-AI: gsm8k, humaneval, mbpp, bigcodebench + METR time-horizon layer | **The fitness function** — the single biggest head start, but aimed at the model rather than the scaffold. See gap 5 |
+| Answer verifier | [`verify.py`](../../onit/model/serving/verify.py) — fact-checks the finished answer against the evidence that produced it; on by default | **An outcome signal that already runs**, already recorded per task and not yet read. See gap 3 |
+| Explicit run state | [`RunState`](../../onit/model/serving/state.py#L90), [`ResultStore`](../../onit/model/serving/results.py), [harness tools](../../onit/model/serving/harness.py) | Phase 0.5 (H2/H4/H6). `stop_reason` is the signal metrics cannot supply |
+| LLM-as-judge | [`benchmarks/scorers/onit_judge.py`](../../benchmarks/scorers/onit_judge.py) | Quality gate for open-ended tasks |
+| Results ledger | [`benchmarks/RESULTS.md`](../../benchmarks/RESULTS.md) | Where promotion evidence gets written |
+| MCP tool discovery | [`discover_tools()`](../../onit/lib/tools.py#L441), [`ToolRegistry`](../../onit/type/tools.py#L824) | Skills can ship as an MCP server — no new plumbing concept |
+| Containment | [`command_policy.py`](../../onit/mcp/servers/tasks/os/bash/command_policy.py), `installs_sealed()`, [`container_launcher.py`](../../onit/container_launcher.py) | Sandbox for validating self-generated code already exists |
+| Prompt templating | [`build_assistant_instruction()`](../../onit/mcp/prompts/prompts.py#L57) with YAML `template_path` override | Evolved prompts have a place to land |
+| Session index / ownership | [`sessions.py`](../../onit/sessions.py), `get_session_owner()` | Per-user memory scoping is already possible |
 
 **The gaps**, re-verified against `main` on August 20, 2026. Gap 1 is closed; 2 and 3 moved;
 5 grew; 6 and 7 are new and were not visible until there was a corpus to look at:
 
 1. ~~**No trajectory persistence.**~~ *Closed.* The session file still holds
-   `{task, response, timestamp}`; [`onit/learn/`](../onit/learn/) now writes the run
+   `{task, response, timestamp}`; [`onit/learn/`](../../onit/learn/) now writes the run
    alongside it.
 2. **`memories` was a dead parameter — and has since been removed.** *It was the one
    thing standing between a recording agent and a learning one.* It was threaded from
@@ -458,7 +458,7 @@ An honest audit. Findings are file-referenced so they can be verified.
      end through the web UI. **Used zero times across 1,010 tasks.** A signal conditional on
      someone bothering to click is not a signal, and no amount of further UI work changes
      that. Implicit signals are the replacement, and are now a Phase 1 deliverable.
-   - **A verifier that already runs.** [`verify.py`](../onit/model/serving/verify.py)
+   - **A verifier that already runs.** [`verify.py`](../../onit/model/serving/verify.py)
      fact-checks each finished answer against the evidence that produced it, on by
      default, and `TurnMetrics` already records `verify_s`, `verify_issues` and
      `verify_revisions`. Those flow straight into each record's `metrics` blob.
@@ -469,8 +469,8 @@ An honest audit. Findings are file-referenced so they can be verified.
      is what implicit signals and the text-UI rating path (§5, deliverable 3) are for.
      *Verified October 22, 2026 — this bullet was open in the August 20 revision.*
 4. **Tool set is frozen at startup.** `ToolRegistry.register()`
-   ([`type/tools.py`](../onit/type/tools.py#L859)) is called from exactly one site —
-   [`lib/tools.py`](../onit/lib/tools.py#L441), during discovery. No runtime registration,
+   ([`type/tools.py`](../../onit/type/tools.py#L859)) is called from exactly one site —
+   [`lib/tools.py`](../../onit/lib/tools.py#L441), during discovery. No runtime registration,
    no unregistration, no reload. Loop C has no insertion point to build against.
 5. **No holdout discipline — and the fitness function measures the wrong thing.** This gap
    grew since August 09, because settling the harness fixed the ruler's *stability* and
@@ -478,15 +478,15 @@ An honest audit. Findings are file-referenced so they can be verified.
    - `benchmarks/baselines/` holds `full.json` (pinned September 05, 2026) and
      nothing else. No `holdout.jsonl`, no
      `pinned.yaml`. Invariants I1 and I3 are prose, not code.
-   - The tasks registered in [`run.py`](../benchmarks/run.py#L31-L60) are gsm8k, humaneval,
+   - The tasks registered in [`run.py`](../../benchmarks/run.py#L31-L60) are gsm8k, humaneval,
      mbpp and bigcodebench — **single-turn, and near-saturated** at 0.978 /
      0.915 / 0.957 in `RESULTS.md`. A playbook cannot move humaneval: there is no
      multi-step tool use in it for a learned workflow to improve, and almost no headroom
      left if there were. Freezing a holdout from these would formalize the error rather
      than fix it — a ruler that cannot detect what Loops A–D change.
    - The two benchmarks that *would* be sensitive are **registered and run** (September
-     04–06, 2026): GAIA ([`tasks/agentic.py`](../benchmarks/tasks/agentic.py)) and
-     SimpleQA ([`tasks/factuality.py`](../benchmarks/tasks/factuality.py)). Sampled-tier
+     04–06, 2026): GAIA ([`tasks/agentic.py`](../../benchmarks/tasks/agentic.py)) and
+     SimpleQA ([`tasks/factuality.py`](../../benchmarks/tasks/factuality.py)). Sampled-tier
      rows: simpleqa 0.940 / stderr 0.024, humaneval 0.970 / 0.017, mbpp 0.990 / 0.010 —
      all on `glm-5.3-flash:cloud`, 14 tools live, learn off. GAIA loads from the local
      dataset cache with no token, but runs text-only (its wrapper ignores `file_path`),
@@ -518,7 +518,7 @@ An honest audit. Findings are file-referenced so they can be verified.
 
 **The one constraint that shapes everything:** the instruction is deliberately split into
 a **static, prefix-cacheable half** and a **volatile half**
-([`prompts.py`](../onit/mcp/prompts/prompts.py#L167-L186)), so a server with prefix caching
+([`prompts.py`](../../onit/mcp/prompts/prompts.py#L167-L186)), so a server with prefix caching
 skips prefilling the preamble on every request of every session. Any learned context
 injected *in the middle* of that prefix invalidates the cache from that byte onward,
 across all sessions. This is a real cost and it dictates the placement decisions in §4.2.
@@ -655,8 +655,8 @@ Implementation notes:
 
 - `TurnMetrics` already produces `metrics` and per-turn `tools` — the change is to
   **persist the sink** rather than log-and-drop it
-  ([`onit.py:1150-1154`](../onit/onit.py#L504-L545)).
-- `_execute_tool()` ([`chat.py:777`](../onit/model/serving/chat.py#L2200)) is the single
+  ([`onit.py:1150-1154`](../../onit/onit.py#L504-L545)).
+- `_execute_tool()` ([`chat.py:777`](../../onit/model/serving/chat.py#L2200)) is the single
   place to capture per-tool ok/error/duration.
 - **Store argument digests, not arguments.** Tool args carry file paths, queries and
   occasionally credentials. Hash by default; raw capture behind an explicit opt-in flag.
@@ -672,10 +672,10 @@ Implementation notes:
 |---|---|---|---|
 | Tool error / retry / truncation counts | already in the loop | free | ✅ recorded, all 1,010 |
 | Efficiency (turns, tool calls, compactions, peak tokens) | `TurnMetrics` | free | ✅ recorded, all 1,010 |
-| **Verifier verdict** | [`verify.py`](../onit/model/serving/verify.py) — on by default; `verify_issues`, `verify_revisions` | **free, already computed** | ✅ **read into `signals.verifier`; 820 clean / 70 issues / 120 unchecked** |
+| **Verifier verdict** | [`verify.py`](../../onit/model/serving/verify.py) — on by default; `verify_issues`, `verify_revisions` | **free, already computed** | ✅ **read into `signals.verifier`; 820 clean / 70 issues / 120 unchecked** |
 | Execution feedback (exit codes, test pass/fail) | sandbox `bash` results | free, strongest where available | not extracted |
 | Implicit user signal | next-turn rephrase ≈ failure; acceptance/thanks ≈ success | small heuristic | not built — Phase 1 deliverable 3 (§5) |
-| Explicit rating | 👍/👎 endpoint in [`onit/ui/api.py`](../onit/ui/api.py) | ~half a day, highest value per bit | ✅ shipped · **used 0 times in 1,010 tasks** · no text-UI equivalent |
+| Explicit rating | 👍/👎 endpoint in [`onit/ui/api.py`](../../onit/ui/api.py) | ~half a day, highest value per bit | ✅ shipped · **used 0 times in 1,010 tasks** · no text-UI equivalent |
 | LLM judge | `onit_judge` on a sample | tokens | not wired to trajectories |
 
 The August 20 re-verification reordered this table. "Highest value per bit" was true of the
@@ -697,11 +697,11 @@ distilled outcome ("what worked / what failed"), Reflexion- and Dynamic-Cheatshe
   parameter.
 - **Placement**: a compact block in the **volatile half**, alongside the task — episodes
   are per-task and would thrash the cache if placed in the prefix. The seam is
-  `split_instruction()` ([`lib/text.py`](../onit/lib/text.py)); the prefix contract is
-  documented at [`chat.py`](../onit/model/serving/chat.py) and is worth ~2,800
+  `split_instruction()` ([`lib/text.py`](../../onit/lib/text.py)); the prefix contract is
+  documented at [`chat.py`](../../onit/model/serving/chat.py) and is worth ~2,800
   tokens/request on every turn of every task.
 - **Retrieval**: start with BM25/TF-IDF over the task text. OnIt already ships local
-  search infrastructure ([`local/search/toolkit.py`](../onit/mcp/servers/tasks/local/search/toolkit.py));
+  search infrastructure ([`local/search/toolkit.py`](../../onit/mcp/servers/tasks/local/search/toolkit.py));
   reuse it before reaching for embeddings. Per user's constraint, no new pip deps —
   hand-roll or reuse what's vendored. `toolkit.py` already has BM25, an optional dense
   path and RRF; the corpus is small enough that BM25 alone is the right first cut.
@@ -747,7 +747,7 @@ trajectories by a Reflector/Curator pair, injected into the standing instruction
 
 **Placement — this is the load-bearing decision.** The playbook goes at the **tail of the
 static half**, immediately before `INSTRUCTION_SPLIT`
-([`prompts.py:365-368`](../onit/mcp/prompts/prompts.py#L167-L186)):
+([`prompts.py:365-368`](../../onit/mcp/prompts/prompts.py#L167-L186)):
 
 ```
 [ role · procedure · standing rules ]  ← unchanged bytes, still prefix-cached
@@ -799,7 +799,7 @@ with an ad-hoc bash/Python fragment, **promote the fragment to an MCP tool**.
   5. benchmark delta ≥ 0 on the holdout — a new tool that adds nothing still costs
      schema tokens and dilutes selection accuracy.
 - **Serving**: a new **`SkillsMCPServer`** (`onit/mcp/servers/tasks/skills/`, port 18203)
-  registered in [`onit/configs/default.yaml`](../onit/configs/default.yaml),
+  registered in [`onit/configs/default.yaml`](../../onit/configs/default.yaml),
   loading only skills
   listed in `pinned.yaml`. **No change to `ToolRegistry` semantics is needed** — the
   registry discovers it like any other MCP server. Hot-reload comes later; a restart is
@@ -807,7 +807,7 @@ with an ad-hoc bash/Python fragment, **promote the fragment to an MCP tool**.
 - **Transfer**: per Alita, generated MCPs are reusable across agents and lift smaller
   models. A shipped skill library is a real product asset, not just an internal
   optimization.
-- **Evaluation**: this is what [`benchmarks/tasks/agentic.py`](../benchmarks/tasks/agentic.py)
+- **Evaluation**: this is what [`benchmarks/tasks/agentic.py`](../../benchmarks/tasks/agentic.py)
   (GAIA, currently scaffolded but unwired) exists for. Wire GAIA as part of Loop C.
 
 ### 4.5 Loop D — scaffold evolution *(offline, gated, ~6 weeks, do last)*
@@ -819,7 +819,7 @@ research procedure, instructions, sandbox workflow — against `benchmarks/` tas
 GEPA fits OnIt's budget precisely: reflective mutation from *trajectory text* (which
 Layer 0 now stores), Pareto-front retention over per-instance scores, ~35× fewer rollouts
 than RL. Output is a YAML `instruction_template` — an artifact
-[`prompts.py`](../onit/mcp/prompts/prompts.py#L215-L226) already knows how to load, and
+[`prompts.py`](../../onit/mcp/prompts/prompts.py#L215-L226) already knows how to load, and
 which now keeps its prefix cache when it interpolates nothing volatile (§3).
 
 **D2 — Code-level self-modification (DGM/HGM).** The agent proposes patches to its own
@@ -854,7 +854,7 @@ One knob, `learn.autonomy` in `default.yaml`, defaulting to 1:
 | **4 — evolve** | Loop D; **always** human-reviewed PR, never auto-merge |
 
 **What happens when a level is asked for and does not exist.**
-`_MAX_IMPLEMENTED = EXTEND` in [`onit/learn/config.py`](../onit/learn/config.py), and
+`_MAX_IMPLEMENTED = EXTEND` in [`onit/learn/config.py`](../../onit/learn/config.py), and
 `autonomy()` returns `min(level, _MAX_IMPLEMENTED)`. A config asking for `evolve` gets
 `extend` — the highest rung that is implemented. The cap is loud: `requested_level()`
 and `capped()` say what was asked for and what was granted, and `learn report` prints
@@ -969,15 +969,15 @@ and it is specified in §4.2.
 
 Shipped:
 
-- [`onit/learn/config.py`](../onit/learn/config.py) — the autonomy ladder, resolved from the
+- [`onit/learn/config.py`](../../onit/learn/config.py) — the autonomy ladder, resolved from the
   `learn:` config block or `ONIT_LEARN`. Levels above what exists are capped, so a config
   asking for `evolve` today gets `observe` rather than a run that believes it is evolving.
-- [`onit/learn/trajectory.py`](../onit/learn/trajectory.py) — schema v1, append-only writer,
+- [`onit/learn/trajectory.py`](../../onit/learn/trajectory.py) — schema v1, append-only writer,
   argument redaction, owner hashing, ratings folded in at read time.
 - Per-tool ok/error/duration/result-size from
-  [`_execute_tool()`](../onit/model/serving/chat.py#L2200) — every path that answers a call
+  [`_execute_tool()`](../../onit/model/serving/chat.py#L2200) — every path that answers a call
   records one, failures included — plus an API-retry counter on `TurnMetrics`.
-- Recording wired into all three task paths in [`onit.py`](../onit/onit.py): `process_task`
+- Recording wired into all three task paths in [`onit.py`](../../onit/onit.py): `process_task`
   (web), the interactive CLI, and loop mode.
 - 👍/👎 under every answer in the web UI, backed by `POST /api/rating`. The buttons are
   quiet until hovered, restore the verdict already given when history reloads, and a
@@ -1030,13 +1030,13 @@ Tools (worst failure rate first)
 Recording also surfaced a pre-existing telemetry gap it depends on: the Ollama
 *streaming* path read `prompt_eval_count` but never `eval_count`, so every streamed
 Ollama run accounted for zero generated tokens. Fixed in
-[`_ollama_process_streaming_response`](../onit/model/serving/chat.py#L3170); the
+[`_ollama_process_streaming_response`](../../onit/model/serving/chat.py#L3170); the
 non-streaming path had always read it.
 
 ### Phase 0.5 — Settle the harness · autonomy 1 — **complete**
 
 Ran *during* trajectory accrual, so it cost no calendar time against Phase 1. Full detail
-in [`HARNESS_CAPABILITIES.md`](HARNESS_CAPABILITIES.md); this was the subset that had to
+in [`HARNESS_CAPABILITIES.md`](../HARNESS_CAPABILITIES.md); this was the subset that had to
 land before the baseline could be pinned, and why.
 
 **All five shipped — and a sixth that this section had explicitly excluded shipped too.**
@@ -1045,10 +1045,10 @@ land before the baseline could be pinned, and why.
 |---|---|---|---|
 | **H1** | Typed I/O — validate args pre-dispatch; stop shipping `returns` on the wire | Moved `tool_errors` from server stack traces to harness refusals | ✅ done (Aug 09) |
 | **H3** | Loop policy to config; **restore the iteration cap** | `turn_count` was unbounded, so its distribution was not a baseline | ✅ done (Aug 09) |
-| **H2** | `context_status`, `note_write`, `note_read` | Shares its on-disk root and path-jail with Loop A/B (§4.0) | ✅ done — [`harness.py`](../onit/model/serving/harness.py#L420-L520) |
-| **H6** | `RunState` object | What `_record_trajectory` now serializes; supplies `stop_reason` | ✅ done — [`state.py`](../onit/model/serving/state.py#L90) |
-| **H4** | Tool-result store (pass-by-reference) | Collapses `truncations`/`compactions` — the largest baseline shift of the five | ✅ done — [`results.py`](../onit/model/serving/results.py) |
-| **H5** | Code as action — `run_code` + per-session interpreter | **Was excluded from this phase. Shipped anyway.** See below | ⚠️ done, default off — [`interpreter.py`](../onit/model/serving/interpreter.py) |
+| **H2** | `context_status`, `note_write`, `note_read` | Shares its on-disk root and path-jail with Loop A/B (§4.0) | ✅ done — [`harness.py`](../../onit/model/serving/harness.py#L420-L520) |
+| **H6** | `RunState` object | What `_record_trajectory` now serializes; supplies `stop_reason` | ✅ done — [`state.py`](../../onit/model/serving/state.py#L90) |
+| **H4** | Tool-result store (pass-by-reference) | Collapses `truncations`/`compactions` — the largest baseline shift of the five | ✅ done — [`results.py`](../../onit/model/serving/results.py) |
+| **H5** | Code as action — `run_code` + per-session interpreter | **Was excluded from this phase. Shipped anyway.** See below | ⚠️ done, default off — [`interpreter.py`](../../onit/model/serving/interpreter.py) |
 
 **H1 and H3 shipped August 09, 2026** (suite 966 → 1028, all green). Two findings that
 change this plan's own reading of its data:
@@ -1064,11 +1064,11 @@ change this plan's own reading of its data:
 **On H5 — the exclusion that did not hold.** The August 09 revision said code as action was
 "explicitly *not* in Phase 0.5," because one `run_code` call replaces N tool calls and
 `tool_calls` per task therefore stops being comparable across the boundary. It shipped
-regardless: [`interpreter.py`](../onit/model/serving/interpreter.py), offered as `run_code`
-via [`harness.py`](../onit/model/serving/harness.py#L214).
+regardless: [`interpreter.py`](../../onit/model/serving/interpreter.py), offered as `run_code`
+via [`harness.py`](../../onit/model/serving/harness.py#L214).
 
 What saves the baseline is that it is **default off**
-([`onit.py`](../onit/onit.py#L75-L130)), for reasons unrelated to this plan — it runs
+([`onit.py`](../../onit/onit.py#L75-L130)), for reasons unrelated to this plan — it runs
 model-written Python with the process's privileges, and small models write worse Python
 than they write JSON. So the corpus is uncontaminated *today*, and the constraint converts
 from a schedule into a standing rule:
@@ -1203,7 +1203,7 @@ lesson about the shape of the problem:
 
 | what passed | which screen it walked past | why |
 |---|---|---|
-| `__builtins__['open'](p)` | the attribute rule | the dunder is a `Name`, not an `Attribute` |
+| `__builtins__['open'](SELF_IMPROVEMENT_PLAN.md)` | the attribute rule | the dunder is a `Name`, not an `Attribute` |
 | `f = open` · `def run(f=open)` | the call rule | `open` never appears in front of a bracket |
 | `io.FileIO(p).read()` | the allowlist | `io` was on it, and it exports file objects |
 | `'{0.__globals__}'.format(f)` | both AST rules | the dunder is *data*; `str.format` walks the chain |
@@ -1303,23 +1303,23 @@ that shipped with each deliverable check that module's own contract.
 These five check the things that only exist *between* modules, which is
 where the failures that matter live:
 
-- [`test_learn_invariants.py`](../onit/test/test_learn_invariants.py) — the
+- [`test_learn_invariants.py`](../../onit/test/test_learn_invariants.py) — the
   cross-cutting invariants (I1, I2, I3, I4, I7), written adversarially:
   each test tries to *break* an invariant rather than confirm it.
-- [`test_learn_signal_properties.py`](../onit/test/test_learn_signal_properties.py) —
+- [`test_learn_signal_properties.py`](../../onit/test/test_learn_signal_properties.py) —
   the implicit signals as **properties**, with generated inputs rather
   than a list of examples.  The failure mode of a heuristic labeler is
   not a case someone thought of; it is a case nobody thought of.
-- [`test_learn_chain.py`](../onit/test/test_learn_chain.py) — the whole chain
+- [`test_learn_chain.py`](../../onit/test/test_learn_chain.py) — the whole chain
   end to end: record → label → split → mine → gate → promote → serve → roll
   back.  A chain test is the only kind that catches a signature that
   drifted or a path that is right in isolation and wrong in sequence.
-- [`test_learn_search.py`](../onit/test/test_learn_search.py) — the search
+- [`test_learn_search.py`](../../onit/test/test_learn_search.py) — the search
   fallback, checked against the toolkit it mirrors.  The two must fold
   plurals *identically*, quirks included ("this" → "thi" in both),
   because a query folded one way against a document folded another is a
   match that silently misses.
-- [`test_learn_skill_store.py`](../onit/test/test_learn_skill_store.py) — the pin,
+- [`test_learn_skill_store.py`](../../onit/test/test_learn_skill_store.py) — the pin,
   the deltas, the manifest rules and the name rules.
 
 **One real bug, found by the new tests.**  The skills gate's screen for
