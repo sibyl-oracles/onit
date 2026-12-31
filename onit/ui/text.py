@@ -168,7 +168,7 @@ class ChatUI:
         self.messages = deque(maxlen=max_messages)
         self.display_messages = display_messages
         self.agent_cursor = agent_cursor
-        # Research-loop mode (docs/RESEARCH_LOOP_PLAN.md, Loop E): set by the
+        # Research-loop mode (docs/research-loop/RESEARCH_LOOP_PLAN.md, Loop E): set by the
         # shell when \research mode on lands.  While it is set, the prompt
         # carries the mode prefix and the goal, so the next line is never
         # typed into the wrong kind of session.

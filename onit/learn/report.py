@@ -18,7 +18,7 @@ What the trajectory store has to say so far.
 Recording that nobody can read is indistinguishable from not recording, so this
 answers the two questions worth asking of it: is anything being written, and
 what does it say.  The second one is the Phase 0 exit criterion in
-``docs/SELF_IMPROVEMENT.md`` — *which tool fails most, and on what?* — and it is
+``docs/research-loop/SELF_IMPROVEMENT.md`` — *which tool fails most, and on what?* — and it is
 worth having even if none of the later loops are ever built.
 """
 

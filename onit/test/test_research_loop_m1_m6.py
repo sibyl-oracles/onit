@@ -1,4 +1,4 @@
-"""Tests for Loop E milestones M1-M6 (docs/RESEARCH_LOOP_PLAN.md).
+"""Tests for Loop E milestones M1-M6 (docs/research-loop/RESEARCH_LOOP_PLAN.md).
 
 Covers every module added after M0:
   M1  sota.py        -- SOTA table parsing, headroom, unverified filtering

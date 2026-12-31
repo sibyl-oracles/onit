@@ -2825,7 +2825,7 @@ def main():
             sys.exit(code)
         return
 
-    # research: autonomous research campaign (docs/RESEARCH_LOOP_PLAN.md).
+    # research: autonomous research campaign (docs/research-loop/RESEARCH_LOOP_PLAN.md).
     # Opt-in subcommand, never part of the default chat path.
     if args.command == "research":
         from .research import cli as research_cli

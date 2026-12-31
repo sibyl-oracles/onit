@@ -43,19 +43,19 @@ class TestRun:
         # A campaign id of its own so the fixture never collides with a
         # default-root run.
         spec = tmp_path / "campaign_null.yaml"
-        src = "docs/campaign_null.yaml"
+        src = "docs/research-loop/campaign_null.yaml"
         spec.write_text(open(src).read().replace("id: null-smoke", "id: null-tui-test"))
         return tmp_path / "root"
 
     def test_run_reaches_target(self, root):
-        out = _dispatch(f"\\research run docs/campaign_null.yaml --root {root} --max-wall-s 60")
+        out = _dispatch(f"\\research run docs/research-loop/campaign_null.yaml --root {root} --max-wall-s 60")
         assert "target_met" in out
         assert "iteration: 9" in out
         assert "best     : 0.9" in out
 
     def test_run_resumes_from_same_root(self, root):
-        _dispatch(f"\\research run docs/campaign_null.yaml --root {root} --max-wall-s 60")
-        out = _dispatch(f"\\research run docs/campaign_null.yaml --root {root}")
+        _dispatch(f"\\research run docs/research-loop/campaign_null.yaml --root {root} --max-wall-s 60")
+        out = _dispatch(f"\\research run docs/research-loop/campaign_null.yaml --root {root}")
         # Already at target: the resume is a no-op that reports the state.
         assert "target_met" in out
         assert "UI guard" not in out
@@ -70,7 +70,7 @@ class TestRun:
 
     def test_bad_max_wall_s(self, tmp_path):
         out = _dispatch(
-            f"\\research run docs/campaign_null.yaml --root {tmp_path}/r --max-wall-s banana"
+            f"\\research run docs/research-loop/campaign_null.yaml --root {tmp_path}/r --max-wall-s banana"
         )
         assert "must be a number" in out
 
@@ -79,7 +79,7 @@ class TestStatusAndReport:
     @pytest.fixture()
     def root(self, tmp_path):
         root = tmp_path / "root"
-        _dispatch(f"\\research run docs/campaign_null.yaml --root {root} --max-wall-s 60")
+        _dispatch(f"\\research run docs/research-loop/campaign_null.yaml --root {root} --max-wall-s 60")
         return root
 
     def test_status(self, root):
@@ -120,5 +120,5 @@ class TestUnknownAndErrors:
         assert "\\research run" in out
 
     def test_flag_needs_value(self):
-        out = _dispatch("\\research run docs/campaign_null.yaml --root")
+        out = _dispatch("\\research run docs/research-loop/campaign_null.yaml --root")
         assert "--root needs a value" in out

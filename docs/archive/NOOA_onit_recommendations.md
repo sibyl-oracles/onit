@@ -117,4 +117,4 @@ The good news is that Onit's `SELF_IMPROVEMENT.md` already has a well-researched
 - `src/type/tools.py` — ToolRegistry and ToolHandler
 - `src/learn/trajectory.py` — trajectory recording (Phase 0)
 - `src/learn/config.py` — autonomy levels
-- `docs/SELF_IMPROVEMENT.md` — the existing self-improvement roadmap
+- `docs/research-loop/SELF_IMPROVEMENT.md` — the existing self-improvement roadmap

@@ -127,7 +127,7 @@ async def cmd_research(agent, arg: str) -> str:
 
     if verb == "help" or not arg.strip():
         return (
-            "The research loop (docs/RESEARCH_LOOP_PLAN.md, Loop E) from inside "
+            "The research loop (docs/research-loop/RESEARCH_LOOP_PLAN.md, Loop E) from inside "
             "the session.\n" + USAGE
         )
 

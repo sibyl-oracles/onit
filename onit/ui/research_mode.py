@@ -14,7 +14,7 @@
 """Research-loop mode: the prompt states the goal, onit does the rest.
 
 ``\\research mode on <statement>`` flips the session into research-loop mode
-(docs/RESEARCH_LOOP_PLAN.md, Loop E).  While it is on:
+(docs/research-loop/RESEARCH_LOOP_PLAN.md, Loop E).  While it is on:
 
 - the text prompt shows the mode and the goal, so it is never in doubt which
   kind of session the next line will feed;
@@ -44,7 +44,7 @@ PREAMBLE = """\
 [research-loop mode is ON. The message below is a research brief, not chat.]
 
 The user has stated a research goal and its constraints. Your job is to drive
-the research loop (docs/RESEARCH_LOOP_PLAN.md, Loop E) until the target is
+the research loop (docs/research-loop/RESEARCH_LOOP_PLAN.md, Loop E) until the target is
 met -- better than the SOTA -- or a stop condition fires:
 
 1. Restate the goal, the target metric and the hard constraints, so they can

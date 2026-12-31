@@ -1,7 +1,7 @@
 # Self-Improvement Gaps
 
 **Status as of the Loop C commit (main, Oct 22 2026).**
-Companion to `docs/SELF_IMPROVEMENT.md` (the RFC). This file is the gap assessment: what the framework already has for self-improvement, what is missing, and the critical path to close the loop.
+Companion to `SELF_IMPROVEMENT.md` (the RFC). This file is the gap assessment: what the framework already has for self-improvement, what is missing, and the critical path to close the loop.
 
 **Updated Oct 22 2026, after the six deliverables of §5.0 were built.**  This file
 described what was missing *before* the track was implemented.  Nearly everything it
@@ -131,7 +131,7 @@ missing modules, and each entry was a claim about the tree ("no `recall.py`", "n
 was written and every one of them is false now, so the list was replaced rather
 than annotated — a gap list whose every row is stale is worse than no gap
 list, because it reads as a current assessment.  The reasoning behind each closure
-is in `docs/SELF_IMPROVEMENT.md` (§3.0, §5.0, §8), and the
+is in `SELF_IMPROVEMENT.md` (§3.0, §5.0, §8), and the
 per-file claims are verifiable in the code.
 
 ## External lens: what "recursive" adds (Philschmid, Aug 21 2026)
@@ -191,7 +191,7 @@ null result goes in `RESULTS.md` and the loop does not ship.
 ## Key references
 
 - [Recursive Self-Improvement](https://www.philschmid.de/recursive-self-improvement) — Philschmid, Aug 21 2026: bounded vs. recursive, verifier ownership, harness-as-extensions
-- `docs/SELF_IMPROVEMENT.md` — the RFC: loops A–D, phases, exit criteria, gap list (§3)
+- `SELF_IMPROVEMENT.md` — the RFC: loops A–D, phases, exit criteria, gap list (§3)
 - `docs/archive/NOOA_onit_recommendations.md` — Aug 8 2026 NOOA capability analysis; superseded by this file, kept for its per-capability code citations. **Open item absorbed from the retired `docs/TODO.md`:** integrate [baidu/Unlimited-OCR](https://huggingface.co/baidu/Unlimited-OCR) for OCR support.
 - `onit/learn/config.py` — autonomy ladder, `_MAX_IMPLEMENTED = ADAPT`, and `requested_level()` / `capped()` so the cap is loud
 - `onit/learn/trajectory.py`, `onit/learn/report.py` — what is recorded and how it is summarized
@@ -210,5 +210,5 @@ on the real corpus), the benchmark no longer writes into the operator's corpus,
 the model-based Reflector exists alongside the mechanical one, and the eval
 runner exists. Three pre-existing bugs were found on the way — the split file was
 written and never read back, the cluster sort counted keys instead of records,
-and the runner never awaited its agent factory. `docs/SELF_IMPROVEMENT.md` §5.2
+and the runner never awaited its agent factory. `SELF_IMPROVEMENT.md` §5.2
 has the details. What remains unrun is the A/B itself.*

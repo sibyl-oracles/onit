@@ -159,7 +159,7 @@ mcp:
       module: tasks.tools
       profile: net
       enabled: true
-    # Skills the agent promoted for itself (docs/SELF_IMPROVEMENT.md 4.4).
+    # Skills the agent promoted for itself (docs/research-loop/SELF_IMPROVEMENT.md 4.4).
     # Disabled by default: the autonomy level has to be `extend` before a
     # skill may be served at all, and the level check lives in the server,
     # not here - a stdio server has no config of its own, so the level
@@ -473,7 +473,7 @@ The per-run log line reports it alongside the rest of the timing:
 What the agent is allowed to change about itself is one ladder rather than a
 switch per feature, so the question has one answer that can be read off the
 config file, printed in a benchmark row, and raised one rung at a time (see
-docs/SELF_IMPROVEMENT.md):
+docs/research-loop/SELF_IMPROVEMENT.md):
 
 | level | name | what it does |
 |---|---|---|

@@ -10,7 +10,7 @@ from pathlib import Path
 def register(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "research",
-        help="Run an autonomous research campaign (docs/RESEARCH_LOOP_PLAN.md).",
+        help="Run an autonomous research campaign (docs/research-loop/RESEARCH_LOOP_PLAN.md).",
     )
     sub = parser.add_subparsers(dest="research_command")
     run_p = sub.add_parser("run", help="Run (or resume) a campaign from a spec file.")

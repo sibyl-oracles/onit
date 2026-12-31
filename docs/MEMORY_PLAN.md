@@ -2,7 +2,7 @@
 
 Based on Anthropic, "Components of a memory system for agents"
 (https://www.anthropic.com/research/components-of-agent-memory), mapped onto
-the existing OnIt scaffold (`onit/learn/`, `docs/SELF_IMPROVEMENT.md`).
+the existing OnIt scaffold (`onit/learn/`, `docs/research-loop/SELF_IMPROVEMENT.md`).
 
 ## 1. What the article establishes
 

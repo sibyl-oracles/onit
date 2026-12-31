@@ -1,4 +1,4 @@
-"""Tests for the research loop (docs/RESEARCH_LOOP_PLAN.md, M0 + M2).
+"""Tests for the research loop (docs/research-loop/RESEARCH_LOOP_PLAN.md, M0 + M2).
 
 M0 acceptance (plan 8): an end-to-end null campaign runs to completion in
 <60s, is resumable after a simulated kill, enforces budget ceilings, and stops

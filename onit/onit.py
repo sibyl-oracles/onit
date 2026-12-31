@@ -1399,7 +1399,7 @@ class OnIt(BaseModel):
         # even present when the run failed"; later, the dynamic-tool loop's
         # loaded/updated/archived events land beside it, and drift between
         # what a trajectory assumed and what was live becomes readable
-        # (docs/SELF_IMPROVEMENT.md §4.4 — one event log, two loops).
+        # (docs/research-loop/SELF_IMPROVEMENT.md §4.4 — one event log, two loops).
         try:
             from .learn.events import record_event
 
@@ -2468,7 +2468,7 @@ class OnIt(BaseModel):
         The session file above keeps the conversation; this keeps the run — the
         tool calls and their outcomes, the turn-by-turn token counts, the
         retries.  Nothing downstream of it exists yet, which is exactly why it
-        has to start now: the loops in ``docs/SELF_IMPROVEMENT.md`` can only
+        has to start now: the loops in ``docs/research-loop/SELF_IMPROVEMENT.md`` can only
         learn from runs that were recorded before they were written.
 
         Off unless the autonomy level is ``observe`` or higher, and best-effort

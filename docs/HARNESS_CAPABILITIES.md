@@ -926,7 +926,7 @@ Every piece of that state lives in local variables inside `chat()` —
    ([`_setup_session`](../onit/onit.py#L1357) already handles `resume_session_id`).
 5. Feed `tool_call_history` from a resumed state into the instruction, so a continued
    session knows what has already been attempted.
-6. **Coordinate with `docs/SELF_IMPROVEMENT.md`.** Layer 0 (trajectory recording) is
+6. **Coordinate with `docs/research-loop/SELF_IMPROVEMENT.md`.** Layer 0 (trajectory recording) is
    already implemented and wants this same object — `RunState` should be what
    `_record_trajectory` serializes, rather than a parallel structure that drifts from it.
 

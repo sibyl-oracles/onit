@@ -80,7 +80,7 @@ courtesy, not a budget; for a long unattended campaign pass a real
 
 ```bash
 # smoke: deterministic null fixture, target met in 9 iterations, <60 s
-python -m onit.cli research run docs/campaign_null.yaml --root /tmp/qs_null --max-wall-s 60
+python -m onit.cli research run docs/research-loop/campaign_null.yaml --root /tmp/qs_null --max-wall-s 60
 # real spec
 python -m onit.cli research run campaigns/sota_tts.yaml
 python -m onit.cli research status ~/.onit/research/<id>

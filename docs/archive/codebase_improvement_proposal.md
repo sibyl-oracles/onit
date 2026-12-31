@@ -78,7 +78,7 @@ short block to the static (cacheable) half:
 
 **A6 — `memories` is a dead hook** (strategic)
 `chat()` accepts `memories` (`chat.py:4081`) and `_build_messages` ignores it;
-`onit.py:1574,1894,2459` pass `None`. Your own `docs/SELF_IMPROVEMENT_GAPS.md`
+`onit.py:1574,1894,2459` pass `None`. Your own `docs/research-loop/SELF_IMPROVEMENT_GAPS.md`
 puts Loop A (episodic recall) at priority 2 behind the holdout. Either wire it
 per that plan or drop the parameter so the signature stops implying it works.
 

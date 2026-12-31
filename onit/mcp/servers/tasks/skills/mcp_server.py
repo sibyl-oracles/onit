@@ -16,7 +16,7 @@
 Skills MCP Server
 
 Serves the skills the agent has learned -- the fragments it kept solving
-the same way, promoted to tools (Loop C, docs/SELF_IMPROVEMENT.md 4.4).
+the same way, promoted to tools (Loop C, docs/research-loop/SELF_IMPROVEMENT.md 4.4).
 
 What is served is exactly what `pinned.yaml` names, and nothing else. A
 skill that has not been through the validation gate is not in the pin, so
