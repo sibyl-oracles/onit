@@ -12,13 +12,13 @@
 
 ## Budget
 
-- max_iterations: 3 (used 2)
-- spend: {'gpu_hours': 0.01, 'usd': 0.0, 'wall_s': 4.838220791993081}
+- max_iterations: 3 (used 3)
+- spend: {'gpu_hours': 0.02, 'usd': 0.0, 'wall_s': 6.922196583982441}
 - budget extensions granted: 0
 
 ## Current best
 
-- 0.5 (iteration 1, metric nullscore)
+- 0.6666666666666666 (iteration 2, metric nullscore)
 
 ## Strategy history
 
@@ -27,6 +27,7 @@ Each hypothesis the loop tried and its measured outcome.
 | iter | variable | change | score | status |
 | --- | --- | --- | --- | --- |
 | 1 | lr | Let iteration 1 finish and capture baseline score before any knob changes | 0.5 | ok |
+| 2 | lr | iteration 3: lower learning rate (1e-3 -> 3e-4) (lr) | 0.6666666666666666 | ok |
 
 ## Next recommended step
 
