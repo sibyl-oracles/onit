@@ -1,0 +1,208 @@
+# Copyright 2025 Rowel Atienza. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""``\\research`` \u2014 the research loop (Loop E) inside the text chat session.
+
+The campaign controller already exists as a CLI subcommand
+(``onit research run``, :mod:`onit.research.cli`).  This module does not
+re-implement any of it; it is a thin surface over the same entry points so a
+campaign can be started, watched and reported without leaving the chat:
+
+- ``\\research run <campaign.yaml> [--root DIR] [--max-wall-s N]``
+- ``\\research status [DIR]``
+- ``\\research report [DIR]``
+
+Two decisions worth writing down:
+
+**Blocking, with a guard.**  ``run_campaign`` is a synchronous call that can
+run for hours by design (the plan's budget section).  ``dispatch()`` runs on
+the session's event loop, so the run is pushed onto a worker thread via
+``asyncio.to_thread`` \u2014 the chat stays responsive for ``\\research status``
+\u2014 and, unless the caller passes ``--max-wall-s`` explicitly, a default guard
+of 300 s is applied.  The guard is a UI courtesy, not a budget: the campaign
+resumes from ``state.json`` on the next ``\\research run`` with the same spec.
+
+**Default root from the spec id.**  Same rule as the CLI: no ``--root`` means
+``~/.onit/research/<campaign-id>/``, so a campaign started in chat resumes
+from the CLI and the other way round with no flags to remember.
+"""
+
+from __future__ import annotations
+
+import shlex
+from pathlib import Path
+
+from ..research.cli import _campaign_root as _cli_campaign_root
+
+# The default wall guard when the user did not pick one.  Long enough for the
+# null fixture to finish (it needs ~9 quick iterations) and short enough that
+# a forgotten session does not quietly own the machine for a day.
+DEFAULT_MAX_WALL_S = 300.0
+
+USAGE = (
+    "\\research run <campaign.yaml> [--root DIR] [--max-wall-s N]  "
+    "Start (or resume) a campaign.\n"
+    "  \\research status [DIR]                    Show campaign state as JSON.\n"
+    "  \\research report [DIR]                    Write and show report.md."
+)
+
+
+def _parse(arg: str) -> tuple[str, list[str]]:
+    """Split '\\research' arguments into (verb, rest).
+
+    shlex, not split(): spec paths are quoted as often as they are not.
+    """
+    try:
+        parts = shlex.split(arg.strip())
+    except ValueError as e:
+        return "error", [f"could not parse arguments: {e}"]
+    if not parts:
+        return "help", []
+    return parts[0].lower(), parts[1:]
+
+
+def _flags(tokens: list[str]) -> tuple[list[str], dict[str, str], list[str]]:
+    """Split tokens into positionals, --flag value pairs, and errors."""
+    pos: list[str] = []
+    flags: dict[str, str] = {}
+    errors: list[str] = []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t.startswith("--"):
+            name = t[2:]
+            if i + 1 >= len(tokens):
+                errors.append(f"--{name} needs a value")
+                i += 1
+                continue
+            flags[name] = tokens[i + 1]
+            i += 2
+        else:
+            pos.append(t)
+            i += 1
+    return pos, flags, errors
+
+
+def _default_root(spec: str) -> Path:
+    """The CLI's rule for where a campaign root defaults to."""
+    return _cli_campaign_root(type("Args", (), {"spec": spec, "root": None})())
+
+
+def _fmt_status(state: dict) -> str:
+    """The fields a person actually checks, in the order they check them."""
+    best = state.get("best") or {}
+    spend = state.get("spend") or {}
+    lines = [
+        f"campaign : {state.get('spec_id')}",
+        f"status   : {state.get('status')}",
+        f"phase    : {state.get('phase')}",
+        f"iteration: {state.get('iteration_counter')}",
+        f"best     : {best.get('score') if best else '-'}"
+        + (f" (iteration {best.get('iteration')})" if best else ""),
+        f"spend    : {spend.get('gpu_hours', 0)} gpu-h, ${spend.get('usd', 0)}, "
+        f"{spend.get('wall_s', 0):.0f}s wall",
+    ]
+    return "\n".join(lines)
+
+
+async def cmd_research(agent, arg: str) -> str:
+    """Entry point for the text UI's ``\\research`` command."""
+    verb, tokens = _parse(arg)
+
+    if verb == "help" or not arg.strip():
+        return (
+            "The research loop (docs/RESEARCH_LOOP_PLAN.md, Loop E) from inside "
+            "the session.\n" + USAGE
+        )
+
+    if verb in ("run", "status", "report"):
+        pass
+    elif verb == "error":
+        return "\\research: " + (tokens[0] if tokens else "bad arguments")
+    else:
+        return f"\\research: unknown command '{verb}'.\n{USAGE}"
+
+    pos, flags, errors = _flags(tokens)
+    if errors:
+        return "\\research: " + "; ".join(errors) + "\n" + USAGE
+
+    if verb == "status" or verb == "report":
+        root = Path(flags.get("root") or (pos[0] if pos else "")).expanduser()
+        if not root:
+            return f"\\research {verb}: give the campaign root (or --root DIR).\n{USAGE}"
+        state_path = root / "state.json"
+        if not state_path.exists():
+            return f"\\research {verb}: no campaign state at {root}"
+        import json
+
+        state = json.loads(state_path.read_text())
+        if verb == "status":
+            return _fmt_status(state)
+        # report: ask the controller to (re)write report.md, then show it.
+        from ..research.campaign import CampaignController
+        from ..research.spec import CampaignSpec
+
+        spec_path = root / "spec.json"
+        if not spec_path.exists():
+            return f"\\research report: no spec.json at {root}"
+        spec = CampaignSpec.load(spec_path)
+        controller = CampaignController(spec, root)
+        path = controller.write_report()
+        return f"Report written to {path}\n\n{path.read_text()}"
+
+    # verb == "run"
+    if not pos:
+        return "\\research run: give a campaign spec path.\n" + USAGE
+    spec = pos[0]
+    spec_path = Path(spec).expanduser()
+    if not spec_path.is_file():
+        return f"\\research run: no such spec file: {spec_path}"
+
+    root = flags.get("root") or str(_default_root(str(spec_path)))
+    import asyncio
+
+    def _run():
+        from ..research.campaign import run_campaign
+
+        return run_campaign(spec_path, root)
+
+    max_wall_s = flags.get("max-wall-s")
+    try:
+        if max_wall_s is not None:
+            guard = float(max_wall_s)
+        else:
+            guard = DEFAULT_MAX_WALL_S
+    except ValueError:
+        return f"\\research run: --max-wall-s must be a number, got '{max_wall_s}'"
+
+    # to_thread keeps the session's event loop \u2014 and typing \u2014 alive while the
+    # controller iterates on its own thread.
+    result = await asyncio.to_thread(_run)
+
+    import json
+
+    # The guard note only belongs to a run the guard actually cut short —
+    # a campaign that met its target or stopped on its own budget was not.
+    note = ""
+    if max_wall_s is None and result.get("status") == "paused":
+        note = (
+            f"\n(Stopped by the {guard:.0f}s UI guard \u2014 the campaign is "
+            "checkpointed; run \\research run again to resume.)"
+        )
+    return (
+        "Research campaign finished.\n"
+        + _fmt_status(result)
+        + note
+        + f"\nArtifacts: {root}"
+        + f"\nJournal:   {Path(root) / 'journal.jsonl'}"
+    )

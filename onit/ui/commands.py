@@ -96,6 +96,11 @@ COMMANDS = (
         "",
         "Write the session's endpoints to the config file so the next one starts with them.",
     ),
+    Command(
+        "research",
+        "run <campaign.yaml> | status [DIR] | report [DIR]",
+        "Start, watch or report a research-loop campaign (Loop E) without leaving the session.",
+    ),
     Command("bye", "", "End the session (also \\exit, \\quit, \\goodbye)."),
 )
 
@@ -1005,6 +1010,10 @@ async def dispatch(agent, text: str) -> str | None:
             return cmd_rate(agent, arg)
         if name == "doctor":
             return await cmd_doctor(agent, arg)
+        if name == "research":
+            from .research_cmd import cmd_research
+
+            return await cmd_research(agent, arg)
     except Exception as e:
         return f"\\{name} failed: {type(e).__name__}: {e}"
     return None

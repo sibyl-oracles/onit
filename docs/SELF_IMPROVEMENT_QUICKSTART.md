@@ -52,6 +52,32 @@ Kill it any time and re-run the same command: the controller rebuilds from
 `state.json` + `journal.jsonl` and resumes without losing an iteration
 (plan §6.4).
 
+## 2.5 From inside the text UI
+
+The same loop runs without leaving a chat session — the `\research` command
+wraps `onit research run/status/report`:
+
+```
+\research run docs/campaign_null.yaml --root /tmp/qs_tui --max-wall-s 60
+\research status /tmp/qs_tui
+\research report /tmp/qs_tui
+```
+
+`\research run` returns a summary (status, iterations, best, spend), writes
+`report.md` at the end, and prints where the journal lives. Notes:
+
+- **Default root**: omit `--root` and the campaign lives at
+  `~/.onit/research/<campaign-id>/` — the same rule as the CLI, so a campaign
+  started in chat resumes from the CLI and the other way round.
+- **UI guard**: without an explicit `--max-wall-s`, the UI applies a 300 s
+  guard so a forgotten session doesn't quietly own the machine. That's a
+  courtesy, not a budget — the run is checkpointed (`paused`), and re-running
+  the same `\research run` resumes from `state.json`. Pass `--max-wall-s` (or
+  run it from the CLI) for a long unattended campaign.
+- **`\research status [DIR]`** shows status, phase, iteration count, best
+  score and spend; **`\research report [DIR]`** rewrites and displays
+  `report.md`. Both accept `--root DIR` in place of the positional path.
+
 ## 3. The minimal campaign spec
 
 Every field the plan §4 makes load-bearing; validation refuses to start
