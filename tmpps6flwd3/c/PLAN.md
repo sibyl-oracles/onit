@@ -12,8 +12,8 @@
 
 ## Budget
 
-- max_iterations: 103 (used 12)
-- spend: {'gpu_hours': 0.000563, 'usd': 0.0, 'wall_s': 26.664242459984962}
+- max_iterations: 103 (used 13)
+- spend: {'gpu_hours': 0.000629, 'usd': 0.0, 'wall_s': 31.13042562699411}
 - budget extensions granted: 1
 
 ## Current best
@@ -35,6 +35,7 @@ Each hypothesis the loop tried and its measured outcome.
 | 9 | hidden | iteration 10: narrower, faster model (128 -> 96) (hidden) | 0.799217 | constraint_violation |
 | 10 | hidden | Slash hidden size drastically (e.g. hidden=16, single layer) to bring params under the 1e-6M cap, even knowing quality will collapse | 0.74576 | constraint_violation |
 | 11 | hidden | iteration 12: wider acoustic model (128 -> 192) (hidden) | 0.797988 | constraint_violation |
+| 12 | quantize_bits | Add 8-bit weight quantization and weight-sharing (codebook) to squeeze the model under the 1e-6M param cap while preserving the ~0.80 quality plateau | 0.794124 | constraint_violation |
 
 ## Budget decisions
 
