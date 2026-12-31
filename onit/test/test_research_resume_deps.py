@@ -47,6 +47,7 @@ class TestDepsUnit:
             def __init__(self, rc):
                 self.returncode = rc
                 self.stderr = ""
+                self.stdout = ""
 
         def fake_run(argv, **kw):
             calls.append(argv[-1])
@@ -75,8 +76,62 @@ class TestDepsUnit:
 
         monkeypatch.setattr(deps.subprocess, "run", lambda *a, **k: P())
         monkeypatch.setattr(deps, "_missing", lambda pkgs: list(pkgs))
+        monkeypatch.setattr(deps, "_bootstrap_pip", lambda: None)
         with pytest.raises(RuntimeError, match="required packages failed"):
             ensure_task_deps("tts-tiny")
+
+    def test_missing_pip_is_bootstrapped(self, monkeypatch):
+        # A venv without the pip module ("No module named pip") must not fail
+        # every install: ensurepip runs once, then pip installs proceed.
+        import onit.research.deps as deps
+
+        class P:
+            def __init__(self, rc):
+                self.returncode = rc
+                self.stderr = ""
+                self.stdout = ""
+
+        calls: list[list[str]] = []
+        bootstrapped = False
+
+        def fake_run(argv, **kw):
+            calls.append(list(argv))
+            args = list(argv)
+            # ensurepip (or uv) makes pip available from then on.
+            if "ensurepip" in args:
+                bootstrapped_after.append(True)
+            # `pip --version` probe fails until ensurepip has run.
+            if args[-2:-1] == ["pip"] and args[-1] == "--version":
+                return P(0 if bootstrapped_after else 1)
+            return P(0)
+
+        bootstrapped_after: list[bool] = []
+
+        monkeypatch.setattr(deps.subprocess, "run", fake_run)
+        monkeypatch.setattr(deps, "_missing", lambda pkgs: list(pkgs))
+        monkeypatch.setattr(deps.shutil, "which", lambda name: None)
+        ensure_task_deps("tts-tiny")
+        ensurepip_calls = [c for c in calls if "ensurepip" in c]
+        assert ensurepip_calls, "bootstrap must run ensurepip when pip is missing"
+        assert any("pip" in c and "install" in c for c in calls), "pip install ran"
+
+    def test_bootstrap_failure_reports_pip_unavailable(self, tmp_path, monkeypatch):
+        # When no bootstrap path works the error must name pip itself, not
+        # a cryptic "required packages failed" with "No module named pip".
+        import onit.research.deps as deps
+
+        class P:
+            returncode = 1
+            stderr = "No module named pip"
+
+        monkeypatch.setattr(deps.subprocess, "run", lambda *a, **k: P())
+        monkeypatch.setattr(deps, "_missing", lambda pkgs: list(pkgs))
+        monkeypatch.setattr(deps.shutil, "which", lambda name: None)
+        with pytest.raises(RuntimeError, match="pip unavailable"):
+            ensure_task_deps("tts-tiny", root=tmp_path, progress=lambda e: None)
+        journal = json.loads((tmp_path / "deps.json").read_text())
+        assert journal["bootstrap_failed"] is True
+        assert "torch" in journal["failed"]
 
     def test_idempotent_present_packages_not_reinstalled(self, monkeypatch):
         import onit.research.deps as deps

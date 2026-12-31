@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import platform
+import shutil
 import subprocess
 import sys
 import time
@@ -73,6 +74,78 @@ def _pip_args(pkg: str) -> list[str]:
     if pkg == "torch" and platform.system() == "Linux":
         args += ["--index-url", _TORCH_CPU_INDEX]
     return args
+
+
+def _pip_available() -> bool:
+    """True when ``python -m pip`` works in this interpreter."""
+    proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [sys.executable, "-m", "pip", "--version"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return proc.returncode == 0
+
+
+def _bootstrap_pip() -> None:
+    """Make ``python -m pip`` work when the interpreter ships without it.
+
+    Some venvs (``python -m venv --without-pip``) and distro pythons lack the
+    pip module entirely, which makes every ``-m pip install`` fail with
+    "No module named pip" -- a cause the user cannot see from our abort
+    message.  Bootstrap in order: stdlib ensurepip, then ``uv pip install``
+    targeting this interpreter, then python -m ensurepip with PEP 668
+    external-management disabled (distro pythons).  Raises RuntimeError with
+    the collected stderr when all paths fail.
+    """
+    if _pip_available():
+        return
+    errors: list[str] = []
+
+    # 1. stdlib ensurepip (works inside plain venvs and most pythons).
+    proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [sys.executable, "-m", "ensurepip", "--upgrade"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if proc.returncode == 0 and _pip_available():
+        return
+    errors.append(f"ensurepip: {(proc.stderr or proc.stdout or '').strip()[-300:]}")
+
+    # 2. uv (fast standalone installer, no pip needed on its side).
+    uv = shutil.which("uv")
+    if uv is not None:
+        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [uv, "pip", "install", "--python", sys.executable, "pip"],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if proc.returncode == 0 and _pip_available():
+            return
+        errors.append(f"uv: {(proc.stderr or proc.stdout or '').strip()[-300:]}")
+
+    # 3. ensurepip with PEP 668 external-management disabled (distro pythons
+    #    that refuse ensurepip under /usr/lib/python3.x/EXTERNALLY-MANAGED).
+    env = dict(**__import__("os").environ)
+    env["PIP_BREAK_SYSTEM_PACKAGES"] = "1"
+    proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [sys.executable, "-m", "ensurepip", "--upgrade", "--user"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env=env,
+    )
+    if proc.returncode == 0 and _pip_available():
+        return
+    errors.append(f"ensurepip --user: {(proc.stderr or proc.stdout or '').strip()[-300:]}")
+
+    raise RuntimeError(
+        "pip is not available in this interpreter "
+        f"({sys.executable}) and could not be bootstrapped. "
+        "Tried: " + " | ".join(errors)
+    )
 
 
 def _missing(pkgs: list[str]) -> list[str]:
@@ -123,6 +196,26 @@ def ensure_task_deps(
         if pkg not in _missing([pkg]):
             result["present"].append(pkg)
             _emit(pkg=pkg, phase="present")
+
+    if len(result["present"]) == len(required) + len(optional):
+        return result  # everything importable -- no pip needed at all
+
+    # Some packages are missing, so pip must work.  A venv created with
+    # --without-pip (or a distro python with ensurepip stripped) has no pip
+    # module: bootstrap it once, here, instead of failing every install
+    # with "No module named pip".
+    try:
+        _bootstrap_pip()
+    except RuntimeError as exc:
+        for pkg in required:
+            result["failed"].append(pkg)
+            result.setdefault("failed_detail", {})[pkg] = str(exc)[-300:]
+        result["bootstrap_failed"] = True
+        if root is not None:
+            path = Path(root) / "deps.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(result, indent=2, sort_keys=True))
+        raise RuntimeError(f"pip unavailable and could not be bootstrapped: {exc}") from exc
 
     for pkg in required:
         if pkg in result["present"]:
@@ -175,7 +268,6 @@ def ensure_task_deps(
         # Only *required* failures set failed_detail: optional scorer
         # failures already degraded to their journaled proxies above.
         raise RuntimeError(
-            f"required packages failed to install: {', '.join(result['failed'])}"
-            f" ({detail})"
+            f"required packages failed to install: {', '.join(result['failed'])} ({detail})"
         )
     return result
