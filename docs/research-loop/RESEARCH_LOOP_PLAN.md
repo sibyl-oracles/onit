@@ -1,7 +1,7 @@
 # The Research Loop (Loop E) — OnIt as an Autonomous ML Research Campaign
 
 Status: **plan, M0–M6 implemented and tested; current focus of the project**
-(Loop E). Companion to [SELF_IMPROVEMENT_PLAN.md](SELF_IMPROVEMENT_PLAN.md),
+(Loop E). Companion to [../self-improvement/SELF_IMPROVEMENT_PLAN.md](../self-improvement/SELF_IMPROVEMENT_PLAN.md),
 which covers Loops A–D (**self-improvement**: improving the *harness* itself —
 the "dream" consolidation pass, self tool coding — a built-but-immature track
 that is not the current focus). Loop E improves a **target task**
@@ -13,7 +13,7 @@ user-supplied target is met.
 | Term | Means | Status |
 |---|---|---|
 | **Research loop** (Loop E) | onit improving an external target (model, dataset, codebase) against a numeric target | current focus; M0–M6 built and tested; quick start: [`RESEARCH_LOOP_QUICKSTART.md`](RESEARCH_LOOP_QUICKSTART.md) |
-| **Self-improvement** (Loops A–D) | onit improving its own harness (memory, reflection, skills; the `dream` pass; self tool coding) | built but immature — A/B unrun, not the current focus; quick start: [`SELF_IMPROVEMENT_QUICKSTART.md`](SELF_IMPROVEMENT_QUICKSTART.md) |
+| **Self-improvement** (Loops A–D) | onit improving its own harness (memory, reflection, skills; the `dream` pass; self tool coding) | built but immature — A/B unrun, not the current focus; quick start: [`../self-improvement/SELF_IMPROVEMENT_QUICKSTART.md`](../self-improvement/SELF_IMPROVEMENT_QUICKSTART.md) |
 
 ## 1. Problem statement
 
@@ -235,7 +235,7 @@ Loop until stop conditions fire.
 ## 6. The components
 
 ### 6.1 Benchmarking and scoring (`bench.py`, `scorers/`)
-The ruler is sacred (the core lesson of `SELF_IMPROVEMENT_PLAN.md` §3). Rules:
+The ruler is sacred (the core lesson of `../self-improvement/SELF_IMPROVEMENT_PLAN.md` §3). Rules:
 - Primary metric must be computable by deterministic code or a frozen model
   (e.g. UTMOS checkpoint), never "ask an LLM to judge quality" for the primary.
 - Every metric definition, model checkpoint, and comparison baseline is

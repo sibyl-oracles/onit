@@ -26,7 +26,7 @@ the records.
 Every threshold here is a default the operator can override, and every
 function returns *a proposal*, never an action.  Loading, updating and
 archiving stay behind the same gate as any other live-code event
-(docs/research-loop/SELF_IMPROVEMENT_GAPS.md gap #7): the store measures, this reads the
+(docs/self-improvement/SELF_IMPROVEMENT_GAPS.md gap #7): the store measures, this reads the
 store, and the gate decides.  An agent that could grant itself these
 transitions would be the agent grading its own homework.
 

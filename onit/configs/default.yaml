@@ -153,7 +153,7 @@ serving:
   #     - ".example.gov"
 
 # What the agent is allowed to change about itself. One ladder rather than a
-# switch per feature, raised one rung at a time (see docs/research-loop/SELF_IMPROVEMENT_PLAN.md):
+# switch per feature, raised one rung at a time (see docs/self-improvement/SELF_IMPROVEMENT_PLAN.md):
 #   off       nothing is recorded, nothing is injected
 #   observe   trajectories are recorded; nothing is injected   (default)
 #   adapt     recalled episodes and the playbook are injected
@@ -315,7 +315,7 @@ mcp:
       profile: net
       enabled: true
 
-    # Loop C: the skills the agent promoted for itself (docs/research-loop/SELF_IMPROVEMENT_PLAN.md
+    # Loop C: the skills the agent promoted for itself (docs/self-improvement/SELF_IMPROVEMENT_PLAN.md
     # 4.4).  It serves only the skills named in `pinned.yaml`, so an unpinned
     # skill is invisible to the model.  It is disabled by default because the
     # autonomy level has to be `extend` before a skill may be served at all --

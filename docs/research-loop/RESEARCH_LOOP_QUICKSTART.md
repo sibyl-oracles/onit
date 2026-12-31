@@ -15,10 +15,10 @@ focus of the project.**
 > target. Onit's **self-improvement** (improving onit's *own harness*: the
 > "dream" consolidation pass, self tool coding, Loops A–D) is a separate,
 > immature track — see
-> [`SELF_IMPROVEMENT_QUICKSTART.md`](SELF_IMPROVEMENT_QUICKSTART.md).
+> [`../self-improvement/SELF_IMPROVEMENT_QUICKSTART.md`](../self-improvement/SELF_IMPROVEMENT_QUICKSTART.md).
 
 Implements [`RESEARCH_LOOP_PLAN.md`](RESEARCH_LOOP_PLAN.md) (Loop E).
-Companion: [`SELF_IMPROVEMENT_QUICKSTART.md`](SELF_IMPROVEMENT_QUICKSTART.md) covers
+Companion: [`../self-improvement/SELF_IMPROVEMENT_QUICKSTART.md`](../self-improvement/SELF_IMPROVEMENT_QUICKSTART.md) covers
 Loops A–D (improving onit's *own harness*; Loop E improves an *external ML
 system* — a model, a dataset, a codebase).
 

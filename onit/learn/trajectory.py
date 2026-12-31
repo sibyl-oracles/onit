@@ -53,7 +53,7 @@ KIND_TASK = "task"
 KIND_RATING = "rating"
 # Lifecycle events from the loops themselves — a tool registry loading, a skill
 # being proposed, a playbook bullet promoted.  Written into the same file as the
-# runs they belong to (docs/research-loop/SELF_IMPROVEMENT_PLAN.md §4.4: one event log, two loops)
+# runs they belong to (docs/self-improvement/SELF_IMPROVEMENT_PLAN.md §4.4: one event log, two loops)
 # and ignored by :func:`read_session`, which folds only ratings into tasks.
 KIND_EVENT = "event"
 
@@ -188,7 +188,7 @@ def derive_signals(metrics: dict | None, stop_reason: str | None = None) -> dict
     found and corrected at least one claim, "clean" means it ran and found
     nothing.  A run the checker never reached — short answer, no evidence
     gathered, check skipped or timed out — stays None, because absence of a
-    finding is not a finding (docs/research-loop/SELF_IMPROVEMENT_PLAN.md §8 item 1).
+    finding is not a finding (docs/self-improvement/SELF_IMPROVEMENT_PLAN.md §8 item 1).
     """
     metrics = metrics or {}
     turns = metrics.get("turns") or []

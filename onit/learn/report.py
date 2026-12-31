@@ -18,7 +18,7 @@ What the trajectory store has to say so far.
 Recording that nobody can read is indistinguishable from not recording, so this
 answers the two questions worth asking of it: is anything being written, and
 what does it say.  The second one is the Phase 0 exit criterion in
-``docs/research-loop/SELF_IMPROVEMENT_PLAN.md`` — *which tool fails most, and on what?* — and it is
+``docs/self-improvement/SELF_IMPROVEMENT_PLAN.md`` — *which tool fails most, and on what?* — and it is
 worth having even if none of the later loops are ever built.
 """
 
@@ -42,7 +42,7 @@ def summarize(config_data: dict | None = None) -> dict:
 
     for record in iter_records(config_data):
         # Event records share these files (one event log, two loops —
-        # SELF_IMPROVEMENT_PLAN.md §4.4); they are loop bookkeeping, not tasks, and
+        # docs/self-improvement/SELF_IMPROVEMENT_PLAN.md §4.4); they are loop bookkeeping, not tasks, and
         # counting them would inflate every number below.
         if record.get("kind") not in (None, "task"):
             continue

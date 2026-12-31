@@ -37,7 +37,7 @@ TASKS = {
     # Datasets download from the Hub on first use (no token needed).
     "simpleqa": factuality.simpleqa,
     # GAIA: general-assistant multi-step tool tasks, exact match. The dataset
-    # is gated — set HF_TOKEN before running (docs/research-loop/SELF_IMPROVEMENT_PLAN.md §8 item 2).
+    # is gated — set HF_TOKEN before running (docs/self-improvement/SELF_IMPROVEMENT_PLAN.md §8 item 2).
     "gaia": agentic.gaia,
     # METR time-horizon (long-horizon capability). Requires the `mtb` bridge
     # package, Docker, and METR task images; see benchmarks/tasks/metr.py.

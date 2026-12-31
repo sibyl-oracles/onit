@@ -18,7 +18,7 @@ The event log: what the learning loops did, kept beside what the runs did.
 Trajectories record what a task did.  This records what the *loops* did about
 it — a tool registry loading, a skill being proposed, a playbook bullet
 promoted, a tool archived.  Both land in the same per-session JSONL file on
-purpose: ``docs/research-loop/SELF_IMPROVEMENT_PLAN.md`` §4.4 wants one event log, two loops, not
+purpose: ``docs/self-improvement/SELF_IMPROVEMENT_PLAN.md`` §4.4 wants one event log, two loops, not
 two parallel logging systems that would inevitably disagree about what
 happened.  A tool's lifecycle can then be read next to the trajectories that
 justify it, and a trajectory can name the tool state that was live when it ran.

@@ -38,7 +38,7 @@ servers, gateways and unused kwargs were removed.
   and several unused `chat()` kwargs (`console`, `cursor`, `memories`) are gone.
   The `memories` hook had never been read by `chat()`; wiring it is Loop A of
   the self-improvement plan, see
-  [docs/SELF_IMPROVEMENT_GAPS.md](docs/SELF_IMPROVEMENT_GAPS.md).
+  [docs/self-improvement/SELF_IMPROVEMENT_GAPS.md](docs/self-improvement/SELF_IMPROVEMENT_GAPS.md).
 - **One kwargs builder** — `OnIt._chat_kwargs()` now builds the `chat()` kwargs
   for every caller (`process_task`, `run_loop`, `agent_session`), so the
   serving defaults cannot drift between call paths.
@@ -73,7 +73,7 @@ servers, gateways and unused kwargs were removed.
 - **Agent Harness Capabilities** — All six harness phases from the NOOA framework landed: run-state budgeting, a result store that keeps large tool results readable instead of truncating them (`result_read` / `result_grep`), harness tools, early stopping, and answer verification. See [docs/HARNESS_CAPABILITIES.md](docs/HARNESS_CAPABILITIES.md).
 - **Answer Verification** — Answers stream to the user and are then checked against the evidence the run gathered, in a fast stage the user waits for and a thorough stage that runs behind the delivered answer. Set `verify_answers: false` to hand back the answer unchecked.
 - **Code as Action** (`code_execution`, off by default) — A per-session Python interpreter that keeps variables between calls and exposes every registered tool as a function, collapsing multi-turn tool chains into one block. Off by default: the code runs with OnIt's privileges and no path jail, so enable it only where the deployment is already isolated (`onit --container`).
-- **Self-Improvement Trajectories** — OnIt records what its own runs did (`onit/learn/`); `onit learn` shows the summary as a table or `--json`, and `onit learn --session ID` prints one trajectory. See [docs/SELF_IMPROVEMENT.md](docs/SELF_IMPROVEMENT.md).
+- **Self-Improvement Trajectories** — OnIt records what its own runs did (`onit/learn/`); `onit learn` shows the summary as a table or `--json`, and `onit learn --session ID` prints one trajectory. See [docs/self-improvement/SELF_IMPROVEMENT.md](docs/self-improvement/SELF_IMPROVEMENT.md).
 - **Local Search over In-House Data** — A local search MCP server modeled on the Mistral Search Toolkit: parse → chunk → embed/index, then BM25, dense, or hybrid retrieval over PDF, Markdown, text/CSV, DOCX, and XLSX. Documents and index never leave the machine. Install with `onit[search]`. See [docs/LOCAL_SEARCH.md](docs/LOCAL_SEARCH.md).
 - **Per-User MCP Isolation** — MCP tool servers are started per user, and MCP ports are chosen after the default servers exist, so concurrent users on one host no longer share tool-server state or collide on ports. See [docs/ISOLATION.md](docs/ISOLATION.md).
 - **Bash Command Policy** — Command classification (`onit/mcp/servers/tasks/os/bash/command_policy.py`) routes long-running commands to `serve` rather than the bash tool and enforces the blocklist in one place.

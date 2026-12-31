@@ -15,7 +15,7 @@
 
 The ruler: a frozen holdout, a dev split, and the boundary that keeps them honest.
 
-This is the missing instrument.  Everything else in ``docs/research-loop/SELF_IMPROVEMENT_PLAN.md``
+This is the missing instrument.  Everything else in ``docs/self-improvement/SELF_IMPROVEMENT_PLAN.md``
 is a way of changing the agent; without this, none of it can be *measured*, and
 a change that cannot be measured is a change that ships on the strength of a
 coincidence.

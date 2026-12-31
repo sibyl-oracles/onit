@@ -15,7 +15,7 @@
 
 The experience substrate: what OnIt keeps about its own runs.
 
-This package is the ground floor of the plan in ``docs/research-loop/SELF_IMPROVEMENT_PLAN.md``.
+This package is the ground floor of the plan in ``docs/self-improvement/SELF_IMPROVEMENT_PLAN.md``.
 It records and nothing else — no retrieval, no playbook, no self-modification.
 That ordering is deliberate: an agent cannot improve on experience it never
 wrote down, and the recording is worth having on its own for answering which
