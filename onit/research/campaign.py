@@ -288,14 +288,29 @@ class CampaignController:
             rotation=[v for v, *_ in self.critic.rotation],
         )
 
-    # -- M11: the living plan ------------------------------------------------
+    # -- M11/M20: the living plan --------------------------------------------
     def _write_plan(self) -> Path:
-        """Write/update PLAN.md in the campaign root (every iteration)."""
-        from onit.research.plan import write_plan, push_to_git
+        """Write/update PLAN.md in the campaign root (every iteration).
 
+        M20: failures are journaled and emitted, never silently swallowed --
+        a missing PLAN.md was invisible for 122 iterations because the
+        ``except: pass`` around this call ate every error.  The git push is
+        still best-effort (no network must not kill a campaign), but the
+        local write is not: it now raises, and the journal says why.
+        """
+        from onit.research.plan import write_plan, push_to_git, ensure_repo_remote
+
+        repo = getattr(self.spec.plan, "repo", None)
+        if repo:
+            try:
+                ensure_repo_remote(self.root, repo)
+            except Exception as exc:  # noqa: BLE001 -- remote setup is best-effort
+                self.state.journal("plan_push", result=f"remote setup failed: {exc}")
+                self._emit("plan_push", result=f"remote setup failed: {exc}")
         path = write_plan(self.root, self.spec, self.state)
         if self.spec.plan.push_to_git:
             result = push_to_git(self.root, ["PLAN.md"])
+            self.state.journal("plan_push", result=result)
             self._emit("plan_push", result=result)
         return path
 
@@ -447,12 +462,13 @@ class CampaignController:
         start = time.monotonic()
         workdir = self.root / "work" / f"iter_{n:04d}"
         self._emit("iteration_begin", iteration=n, change=st.data["iterations"][-1]["change"])
-        # M11: refresh the living plan before every experiment so the plan
-        # always reflects the current strategy state.
+        # M11/M20: refresh the living plan before every experiment so the
+        # plan always reflects the current strategy state.  A plan write
+        # failure is journaled (visible) but does not break the experiment.
         try:
             self._write_plan()
-        except Exception:
-            pass  # plan writing must never break an experiment
+        except Exception as exc:  # noqa: BLE001
+            self.state.journal("plan_error", error=str(exc))
 
         # M2: the critic proposes the ONE change; the schema is validated and
         # a malformed or metric-relaxing proposal is journaled and retried as
@@ -620,13 +636,16 @@ class CampaignController:
                 "target_met",
                 f"{self.spec.metric}={score:.4f} {self.spec.goal}",
             )
-            # M11: on target, generate the findings summary and refresh the
-            # plan; both are best-effort and never break the stop path.
+            # M11/M20: on target, generate the findings summary and refresh
+            # the plan; each is journaled on failure, never silently eaten.
             try:
                 self._write_findings()
+            except Exception as exc:  # noqa: BLE001
+                self.state.journal("findings_error", error=str(exc))
+            try:
                 self._write_plan()
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                self.state.journal("plan_error", error=str(exc))
             return n
 
         if b.max_iterations and st.data["iteration_counter"] >= b.max_iterations:

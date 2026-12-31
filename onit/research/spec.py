@@ -51,18 +51,25 @@ class Goal:
 
 @dataclass
 class PlanConfig:
-    """M11: the living PLAN.md + findings summary.
+    """M11/M20: the living PLAN.md + findings summary.
 
     ``push_to_git`` commits and pushes PLAN.md (and FINDINGS.md on target)
-    after every iteration -- best effort, never fatal.
+    after every iteration -- best effort, never fatal.  M20: it defaults to
+    True -- a plan nobody can see is not a plan -- and ``repo`` names the
+    GitHub ``owner/name`` repository the brief asked for; the campaign root
+    is wired to that remote on the first push.
     """
 
-    push_to_git: bool = False
+    push_to_git: bool = True
+    repo: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "PlanConfig":
         data = data or {}
-        return cls(push_to_git=bool(data.get("push_to_git", False)))
+        return cls(
+            push_to_git=bool(data.get("push_to_git", True)),
+            repo=data.get("repo") or None,
+        )
 
 
 @dataclass

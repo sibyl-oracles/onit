@@ -144,7 +144,25 @@ def parse_brief(brief: str, *, campaign_id: str | None = None) -> dict[str, Any]
             "on_plateau": {"window": 5, "pivot": True},
             "on_regression": {"patience": 3},
         },
+        "plan": {"push_to_git": True, **_repo_from_brief(text)},
     }
+
+
+def _repo_from_brief(text: str) -> dict[str, Any]:
+    """A ``repo`` key when the brief names a GitHub repository to create.
+
+    Recognizes ``private repo named <owner>/<name>`` (and ``repo named``,
+    ``repository named``) so M20 can wire the campaign root's PLAN.md to
+    that remote instead of letting the plan die inside the campaign dir.
+    """
+    m = re.search(
+        r"(?:private\s+)?(?:repo(?:sitory)?\s+named\s+)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)",
+        text,
+        re.IGNORECASE,
+    )
+    if not m:
+        return {}
+    return {"repo": m.group(1).strip().rstrip(".")}
 
 
 def _goal_text(op: str, value: float, unit: str | None) -> str:

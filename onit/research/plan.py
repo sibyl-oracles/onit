@@ -16,6 +16,7 @@ why.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -188,3 +189,78 @@ def push_to_git(root: Path, files: list[str]) -> str:
         return "pushed"
     except Exception as exc:  # noqa: BLE001 — plan push is best-effort
         return f"push error: {exc}"
+
+
+def ensure_repo_remote(root: Path, repo: str, *, private: bool = True) -> str:
+    """Wire the campaign root's ``origin`` to a GitHub repo (M20).
+
+    The brief may name a repository (``create a private repo named
+    owner/efficientspeech-2``); the plan must land there, not die inside
+    the campaign dir.  Idempotent:
+      - root not a git repo  -> ``git init`` first;
+      - repo missing on GitHub -> created (private) via the GitHub API
+        using the environment's GITHUB_TOKEN;
+      - origin absent/wrong   -> set to the repo's https clone URL.
+
+    Returns a short status string; raises only on nothing-recoverable.
+    """
+    import os
+    import urllib.request
+
+    root = Path(root)
+    if root.exists() and (root / ".git").exists():
+        pass
+    else:
+        subprocess.run(["git", "init"], cwd=root, capture_output=True, timeout=60)
+
+    def _gh_api(path: str, method: str = "GET", body: dict | None = None) -> dict:
+        tok = os.environ.get("GITHUB_TOKEN")
+        if not tok:
+            raise RuntimeError("GITHUB_TOKEN not set; cannot talk to GitHub")
+        req = urllib.request.Request(
+            f"https://api.github.com{path}",
+            method=method,
+            data=json.dumps(body).encode() if body else None,
+            headers={"Authorization": f"token {tok}", "Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            payload = resp.read() or b"{}"
+        return json.loads(payload)
+
+    owner_name = repo.strip().rstrip("/")
+    clone_url = f"https://github.com/{owner_name}.git"
+
+    exists = True
+    try:
+        _gh_api(f"/repos/{owner_name}")
+    except Exception:
+        owner, _, name = owner_name.partition("/")
+        if not name:
+            return f"bad repo id '{owner_name}'; remote not set"
+        try:
+            _gh_api("/user/repos", method="POST", body={"name": name, "private": private})
+        except Exception as exc:  # noqa: BLE001
+            return f"repo create failed: {exc}"
+        exists = True
+
+    remotes = subprocess.run(
+        ["git", "remote"], cwd=root, capture_output=True, text=True, timeout=30
+    )
+    names = remotes.stdout.split()
+    if "origin" in names:
+        url = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            cwd=root, capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
+        if url == clone_url:
+            return "remote ok"
+        subprocess.run(
+            ["git", "remote", "set-url", "origin", clone_url],
+            cwd=root, capture_output=True, timeout=30,
+        )
+        return f"origin re-pointed to {clone_url}"
+    subprocess.run(
+        ["git", "remote", "add", "origin", clone_url],
+        cwd=root, capture_output=True, timeout=30,
+    )
+    return f"origin set to {clone_url}"

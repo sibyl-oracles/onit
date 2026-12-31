@@ -53,9 +53,10 @@ class TestPlanWritten:
 
 
 class TestPlanConfig:
-    def test_plan_config_defaults_off(self):
+    def test_plan_config_defaults_on(self):
+        # M20: push_to_git defaults True -- a plan nobody can see is not a plan.
         spec = CampaignSpec.from_dict(_spec_dict())
-        assert spec.plan.push_to_git is False
+        assert spec.plan.push_to_git is True
 
     def test_plan_config_parsed(self):
         spec = CampaignSpec.from_dict(_spec_dict(plan={"push_to_git": True}))
