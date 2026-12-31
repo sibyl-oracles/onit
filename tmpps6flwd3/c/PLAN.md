@@ -12,8 +12,8 @@
 
 ## Budget
 
-- max_iterations: 103 (used 9)
-- spend: {'gpu_hours': 0.000387, 'usd': 0.0, 'wall_s': 21.090071917977184}
+- max_iterations: 103 (used 10)
+- spend: {'gpu_hours': 0.000434, 'usd': 0.0, 'wall_s': 21.7163814179803}
 - budget extensions granted: 1
 
 ## Current best
@@ -32,6 +32,7 @@ Each hypothesis the loop tried and its measured outcome.
 | 4 | params_cap | Enforce the actual constraint: cut model size ~40x to <=1000 params (tiny vocab/hidden dims) while restoring lr to 1e-3 | 0.794299 | constraint_violation |
 | 5 | epochs | iteration 6: more training epochs (3 -> 8) (epochs) | 0.799423 | constraint_violation |
 | 7 | epochs | iteration 8: longer training (8 -> 16) (epochs) | 0.800431 | constraint_violation |
+| 9 | hidden | iteration 10: narrower, faster model (128 -> 96) (hidden) | 0.799217 | constraint_violation |
 
 ## Budget decisions
 
