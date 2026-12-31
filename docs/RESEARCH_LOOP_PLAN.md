@@ -284,7 +284,8 @@ plumbing before burning GPU-hours.
 | M5 | Demo builder + report | demo boots and answers a smoke request |
 | M6 | Full TTS campaign | final model meets constraints on target hardware; report compares vs frozen SOTA table |
 
-**Status (2026-12-31): M1–M6 implemented and tested** — `onit/research/`
+**Status (2026-12-31): M0–M6 implemented and tested; the loop is also
+drivable from the text UI** — `onit/research/`
 now carries `sota.py` (M1), `critic.py` (M2), `sandbox.py` (M3), `bench.py`
 (M4), `demo.py` (M5), `tasks.py` (M6, with the `tts-tiny` real-torch task);
 `campaigns/sota_tts.yaml` is the M1/M6 TTS campaign spec, with every number
@@ -310,6 +311,16 @@ What M1–M6 changed in behavior:
 - `run_campaign` persists the resolved spec as `spec.json` and writes
   `report.md` (state, ledger summary, proxy-metric caveat) after the run;
   the CLI gained `onit research report <root>`.
+- **Text UI integration (two commits):** `\research run|status|report` runs
+  the same `run_campaign`/`write_report` entry points from inside a chat
+  session (worker thread, default root `~/.onit/research/<id>/`, resumable
+  from the CLI); `\research mode on <goal prose>` puts the prompt into
+  research-loop mode — the prompt line shows the mode and goal
+  (`⟳research·… ✎`), and whatever the user types is wrapped in a research
+  brief so the model writes the spec, starts the loop, and reports which
+  stop condition fired. Tests: `test_ui_research_cmd.py` (16) +
+  `test_ui_research_mode.py` (10); UI guard default 300 s is a courtesy
+  checkpoint, not a budget.
 - The demo builder packages the best checkpoint as `demo/app.py` and runs
   its own smoke test; a demo that fails its smoke test is not shipped.
 
