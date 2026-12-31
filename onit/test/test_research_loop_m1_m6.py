@@ -350,7 +350,13 @@ class TestSandbox:
 
     def test_cpu_bomb_killed_by_cpu_limit(self):
         bomb = self._bomb("loopE_cpu_bomb.py", "i = 0\nwhile True: i += 1\n")
-        r = run_sandboxed([sys.executable, str(bomb)], limit=self.LIMIT)
+        # A generous wall clock: on throttled CI runners a busy loop may
+        # accumulate CPU slower than wall time, so the wall guard must not
+        # win the race -- this test isolates the CPU rlimit.
+        r = run_sandboxed(
+            [sys.executable, str(bomb)],
+            limit=SandboxLimit(wall_clock_s=60, cpu_s=2, mem_mb=512, disk_mb=8),
+        )
         assert r["killed"]
         assert r["returncode"] < 0  # signal
         assert "cpu" in r["reason"] or r["returncode"] == -24
