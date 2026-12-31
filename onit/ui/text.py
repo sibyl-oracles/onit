@@ -168,6 +168,11 @@ class ChatUI:
         self.messages = deque(maxlen=max_messages)
         self.display_messages = display_messages
         self.agent_cursor = agent_cursor
+        # Research-loop mode (docs/RESEARCH_LOOP_PLAN.md, Loop E): set by the
+        # shell when \research mode on lands.  While it is set, the prompt
+        # carries the mode prefix and the goal, so the next line is never
+        # typed into the wrong kind of session.
+        self.research_mode = None  # onit.ui.research_mode.ResearchMode | None
         # Corrections from a fact-check that finished after its answer did.
         # Held rather than printed: see verification_correction().
         self.pending_corrections: list[str] = []
@@ -2234,6 +2239,18 @@ class ChatUI:
             )
         )
 
+    def _prompt_text(self) -> str:
+        """The prompt string for this read.
+
+        Research-loop mode rewrites the prompt so the input line says which
+        kind of session the next line feeds: the mode marker plus a short
+        label of the goal.  The plain prompt keeps its check-mark.
+        """
+        mode = self.research_mode
+        if mode is None:
+            return "➤ "
+        return f"⟳research·{mode.label} ➤ "
+
     def _input_with_history(self, prompt: str = "➤ ") -> str:
         """Dispatch to the platform-appropriate raw-input implementation."""
         if sys.platform == "win32":
@@ -2829,7 +2846,7 @@ class ChatUI:
             )
             try:
                 self.console.print()
-                user_input = self._input_with_history("➤ ")
+                user_input = self._input_with_history(self._prompt_text())
                 self.add_message("user", user_input)
                 self.console.clear()
 

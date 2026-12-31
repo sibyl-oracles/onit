@@ -78,6 +78,33 @@ wraps `onit research run/status/report`:
   score and spend; **`\research report [DIR]`** rewrites and displays
   `report.md`. Both accept `--root DIR` in place of the positional path.
 
+### 2.5.1 Research-loop mode: state the goal, onit does the rest
+
+You don't have to write a campaign.yaml yourself. Turn on research-loop mode
+and speak the problem:
+
+```
+\research mode on train a TTS model with MOS >= 4.3, params < 10M, RTF < 1.0
+```
+
+While the mode is on:
+
+- **the prompt shows it**: the input line reads
+  `⟳research·train a TTS model with MOS >= 4.3… ✎ ` — the mode marker plus
+  the goal, so the next line is never typed into the wrong kind of session.
+- **every message is a research brief**: what you type is sent to the model
+  prefixed with a research-loop preamble (restate the goal, write the
+  campaign spec, run the loop, iterate, stop on target/plateau/regression/
+  budget, and report where the artifacts are). State the problem and
+  constraints in plain prose; the model writes the spec and drives the loop
+  until the target beats the SOTA or a stop condition fires.
+- **`\research mode off`** ends it; the prompt returns to the plain one.
+
+Mode is session state, not a campaign run — it ends with the session. A
+campaign the model started in mode is checkpointed under
+`~/.onit/research/<campaign-id>/` and resumable with `\research run` or from
+the CLI, with or without the mode on.
+
 ## 3. The minimal campaign spec
 
 Every field the plan §4 makes load-bearing; validation refuses to start

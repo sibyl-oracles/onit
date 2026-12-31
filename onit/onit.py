@@ -2942,6 +2942,16 @@ class OnIt(BaseModel):
                     self.chat_ui.add_message("system", reply)
                     continue
 
+                # Research-loop mode (Loop E): while it is on, a plain
+                # message is a research brief, not chat.  The preamble tells
+                # the model what the prose is and what the loop is held to;
+                # the user's text rides verbatim inside it.
+                from .ui.research_mode import get as _mode_get, wrap_message as _mode_wrap
+
+                _rm = _mode_get(self)
+                if _rm is not None:
+                    task = _mode_wrap(_rm, task)
+
             # A new question ends the check still running behind the last
             # answer.  Anything it had to say is about a screen the user has
             # already scrolled past, and it would land under the wrong answer.

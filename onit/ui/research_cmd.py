@@ -21,6 +21,10 @@ campaign can be started, watched and reported without leaving the chat:
 - ``\\research run <campaign.yaml> [--root DIR] [--max-wall-s N]``
 - ``\\research status [DIR]``
 - ``\\research report [DIR]``
+- ``\\research mode on|off [STATEMENT]`` -- research-loop mode: while it is
+  on, the prompt shows the mode and the goal, and every message typed is
+  routed to the model as a research brief (state the problem, onit does the
+  rest).
 
 Two decisions worth writing down:
 
@@ -53,7 +57,9 @@ USAGE = (
     "\\research run <campaign.yaml> [--root DIR] [--max-wall-s N]  "
     "Start (or resume) a campaign.\n"
     "  \\research status [DIR]                    Show campaign state as JSON.\n"
-    "  \\research report [DIR]                    Write and show report.md."
+    "  \\research report [DIR]                    Write and show report.md.\n"
+    "  \\research mode on <GOAL + CONSTRAINTS>   Research-loop mode on.\n"
+    "  \\research mode off                       Research-loop mode off."
 )
 
 
@@ -125,12 +131,54 @@ async def cmd_research(agent, arg: str) -> str:
             "the session.\n" + USAGE
         )
 
-    if verb in ("run", "status", "report"):
+    if verb in ("run", "status", "report", "mode"):
         pass
     elif verb == "error":
         return "\\research: " + (tokens[0] if tokens else "bad arguments")
     else:
         return f"\\research: unknown command '{verb}'.\n{USAGE}"
+
+    # -- mode --------------------------------------------------------------
+    # Research-loop mode is session state, not a campaign run: it flips the
+    # prompt into research mode and routes prose to the model as a brief.
+    # It needs the agent handle; the tests dispatch with agent=None and only
+    # exercise the campaign verbs, so mode without an agent is refused.
+    if verb == "mode":
+        if agent is None:
+            return "\\research mode: no session to hold the mode (agent is None)."
+        from . import research_mode as _rm
+
+        if not tokens:
+            return "\\research mode: give 'on <brief>' or 'off'.\n" + USAGE
+        switch = tokens[0].lower()
+        if switch == "off":
+            if _rm.turn_off(agent):
+                if getattr(agent, "chat_ui", None) is not None:
+                    agent.chat_ui.research_mode = None
+                return "Research-loop mode OFF. Prompt back to the plain one."
+            return "Research-loop mode was already off."
+        if switch != "on":
+            return f"\\research mode: unknown switch '{tokens[0]}'.\\n{USAGE}"
+        brief = " ".join(tokens[1:]).strip()
+        if not brief:
+            return (
+                "\\research mode on: state the goal and constraints, e.g.\n"
+                "  \\research mode on train a TTS model with MOS >= 4.3, "
+                "params < 10M, RTF < 1.0"
+            )
+        mode = _rm.turn_on(agent, brief)
+        if getattr(agent, "chat_ui", None) is not None:
+            agent.chat_ui.research_mode = mode
+        return (
+            "Research-loop mode ON.\n"
+            f"Goal:   {brief}\n\n"
+            "Now just state the problem and constraints in plain prose -- each\n"
+            "message is sent to the model as a research brief, and the model\n"
+            "writes the campaign spec, runs the loop and iterates until the\n"
+            "target beats the SOTA or a stop condition fires.\n"
+            "The prompt shows the mode and the goal while it is on.\n"
+            "\\research mode off ends it."
+        )
 
     pos, flags, errors = _flags(tokens)
     if errors:
