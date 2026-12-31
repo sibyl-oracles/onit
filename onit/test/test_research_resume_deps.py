@@ -168,7 +168,7 @@ class TestResume:
     def test_resume_with_no_campaigns(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path))
         out = _dispatch("\\research resume")
-        assert "no checkpointed campaign" in out
+        assert "no campaign under" in out
 
 
 class TestRunResumeNote:

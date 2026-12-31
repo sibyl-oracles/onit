@@ -136,10 +136,13 @@ def ensure_task_deps(
             _emit(pkg=pkg, phase="installed")
         else:
             result["failed"].append(pkg)
-            _emit(pkg=pkg, phase="failed", detail=(proc.stderr or "").strip()[-200:])
-    if result["failed"]:
-        raise RuntimeError(f"required packages failed to install: {', '.join(result['failed'])}")
+            result.setdefault("failed_detail", {})[pkg] = (
+                proc.stderr or proc.stdout or ""
+            ).strip()[-300:]
+            _emit(pkg=pkg, phase="failed", detail=result["failed_detail"][pkg])
 
+    # Optional scorers: a failure is NOT fatal -- the metric degrades to its
+    # journaled proxy (M7 invariant), and the reply names the proxy.
     for pkg, meaning in optional.items():
         if pkg in result["present"]:
             continue
@@ -162,5 +165,17 @@ def ensure_task_deps(
     if root is not None:
         path = Path(root) / "deps.json"
         path.parent.mkdir(parents=True, exist_ok=True)
+        # Journal on failure too: the abort path (a required dep that will
+        # not install) is exactly when the user needs the pip stderr later.
         path.write_text(json.dumps(result, indent=2, sort_keys=True))
+    detail = "; ".join(
+        f"{pkg}: {detail}" for pkg, detail in result.get("failed_detail", {}).items()
+    )
+    if detail:
+        # Only *required* failures set failed_detail: optional scorer
+        # failures already degraded to their journaled proxies above.
+        raise RuntimeError(
+            f"required packages failed to install: {', '.join(result['failed'])}"
+            f" ({detail})"
+        )
     return result

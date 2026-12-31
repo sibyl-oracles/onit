@@ -105,6 +105,27 @@ def _default_root(spec: str) -> Path:
     return _cli_campaign_root(type("Args", (), {"spec": spec, "root": None})())
 
 
+def _latest_campaign_root() -> Path | None:
+    """Most recently updated campaign root under ~/.onit/research/.
+
+    A root counts when it holds any campaign file (state.json, spec.json or
+    campaign.yaml) -- not just a checkpoint -- so an auto-launch that aborted
+    at dependency install is still discoverable by resume/status.
+    """
+    base = Path.home() / ".onit" / "research"
+    if not base.is_dir():
+        return None
+    roots = [
+        d
+        for d in base.glob("*")
+        if d.is_dir()
+        and any((d / n).exists() for n in ("state.json", "spec.json", "campaign.yaml"))
+    ]
+    if not roots:
+        return None
+    return max(roots, key=lambda d: max(p.stat().st_mtime for p in d.iterdir()))
+
+
 def _fmt_status(state: dict) -> str:
     """The fields a person actually checks, in the order they check them."""
     best = state.get("best") or {}
@@ -343,8 +364,10 @@ async def cmd_research(agent, arg: str) -> str:
                     f"Goal:   {brief}\n"
                     f"Spec:   {spec_path}\n"
                     f"Error:  {exc}\n\n"
-                    "Install the missing packages and rerun the same command; the\n"
-                    "spec is already written, so rerunning resumes, not restarts."
+                    "Rerun the same \\research mode on command to resume, or run\n"
+                    "\\research resume to continue from the written spec without\n"
+                    "re-parsing the brief.  (pip's output for the failure is in\n"
+                    f"{spec_path.parent / 'deps.json'}.)"
                 )
             if deps["proxies"]:
                 dep_note = (
@@ -399,12 +422,34 @@ async def cmd_research(agent, arg: str) -> str:
         return "\\research: " + "; ".join(errors) + "\n" + USAGE
 
     if verb == "status" or verb == "report":
-        root = Path(flags.get("root") or (pos[0] if pos else "")).expanduser()
-        if not root:
-            return f"\\research {verb}: give the campaign root (or --root DIR).\n{USAGE}"
+        if flags.get("root") or pos:
+            root = Path(flags.get("root") or pos[0]).expanduser()
+        else:
+            # No argument: fall back to the most recently updated campaign
+            # root under ~/.onit/research/ (same rule \research resume uses),
+            # so a launch that aborted before the first checkpoint -- or one
+            # that finished days ago -- is still discoverable.
+            root = _latest_campaign_root()
+            if root is None:
+                return (
+                    f"\\research {verb}: no campaign under "
+                    f"{Path.home() / '.onit' / 'research'}.\n"
+                    "Start one with \\research mode on <brief>."
+                )
         state_path = root / "state.json"
         if not state_path.exists():
-            return f"\\research {verb}: no campaign state at {root}"
+            # A campaign may exist without state.json: an auto-launch that
+            # aborted at dependency install writes campaign.yaml/spec.json
+            # but never a checkpoint.  Report what IS there instead of a
+            # bare "no state".
+            listing = ", ".join(sorted(p.name for p in root.iterdir())) if root.is_dir() else "-"
+            return (
+                f"\\research {verb}: no campaign state (state.json) at {root}.\n"
+                f"Files present: {listing}.\n"
+                "This looks like a launch that aborted before the first\n"
+                "checkpoint (e.g. dependency install failed).  Fix the deps\n"
+                "and rerun \\research mode on <brief> or \\research resume."
+            )
         import json
 
         state = json.loads(state_path.read_text())
@@ -433,39 +478,53 @@ async def cmd_research(agent, arg: str) -> str:
         if pos:
             root = Path(pos[0]).expanduser()
         else:
-            base = Path.home() / ".onit" / "research"
-            roots = (
-                [d for d in base.glob("*") if (d / "state.json").exists()] if base.exists() else []
-            )
-            if not roots:
+            root = _latest_campaign_root()
+            if root is None:
                 return (
-                    "\\research resume: no checkpointed campaign under "
-                    f"{base}.\nStart one with \\research mode on <brief>."
+                    "\\research resume: no campaign under "
+                    f"{Path.home() / '.onit' / 'research'}.\n"
+                    "Start one with \\research mode on <brief>."
                 )
-            root = max(roots, key=lambda d: (d / "state.json").stat().st_mtime)
         state_path = root / "state.json"
         if not state_path.exists():
-            return f"\\research resume: no campaign state at {root}"
-        import json as _rjson
-
-        prev = _rjson.loads(state_path.read_text())
-        status = prev.get("status", "?")
-        if status == "target_met":
-            return (
-                "\\research resume: the campaign already met its target "
-                f"(iteration {prev.get('iteration_counter')}, best "
-                f"{(prev.get('best') or {}).get('score')}).\n"
-                "\\research report shows the write-up."
+            # No checkpoint: a launch that aborted at dependency install
+            # wrote the spec but never iterated.  Resume from the spec (a
+            # fresh start by the checkpoint's definition -- zero iterations
+            # completed), which is exactly what the user wants.
+            spec_path = (
+                root / "campaign.yaml" if (root / "campaign.yaml").exists() else root / "spec.json"
             )
-        spec_path = (
-            root / "campaign.yaml" if (root / "campaign.yaml").exists() else root / "spec.json"
-        )
-        if not spec_path.exists():
-            return f"\\research resume: no spec at {spec_path}"
-        # falls through to the shared run tail with this root forced
-        pos = [str(spec_path)]
-        flags.setdefault("root", str(root))
-        resume_note = f"\nResuming: iteration {prev.get('iteration_counter', 0)}, status {status}."
+            if not spec_path.exists():
+                return f"\\research resume: no campaign state at {root}"
+            pos = [str(spec_path)]
+            flags.setdefault("root", str(root))
+            resume_note = (
+                "\nResuming: no checkpoint (0 iterations completed) -- "
+                "starting from the written spec."
+            )
+        else:
+            import json as _rjson
+
+            prev = _rjson.loads(state_path.read_text())
+            status = prev.get("status", "?")
+            if status == "target_met":
+                return (
+                    "\\research resume: the campaign already met its target "
+                    f"(iteration {prev.get('iteration_counter')}, best "
+                    f"{(prev.get('best') or {}).get('score')}).\n"
+                    "\\research report shows the write-up."
+                )
+            spec_path = (
+                root / "campaign.yaml" if (root / "campaign.yaml").exists() else root / "spec.json"
+            )
+            if not spec_path.exists():
+                return f"\\research resume: no spec at {spec_path}"
+            # falls through to the shared run tail with this root forced
+            pos = [str(spec_path)]
+            flags.setdefault("root", str(root))
+            resume_note = (
+                f"\nResuming: iteration {prev.get('iteration_counter', 0)}, status {status}."
+            )
 
     # verb == "run"
     if not pos:

@@ -98,10 +98,10 @@ class TestStatusAndReport:
         assert "no campaign state" in out
 
     def test_status_requires_root(self):
-        # An empty root falls through to the friendlier no-state message
-        # rather than a usage lecture.
+        # With no HOME campaigns the empty-root case falls through to the
+        # friendlier no-campaign message rather than a usage lecture.
         out = _dispatch("\\research status")
-        assert "no campaign state" in out
+        assert "no campaign under" in out
 
     def test_report_writes_and_shows(self, root):
         out = _dispatch(f"\\research report {root}")
