@@ -140,7 +140,10 @@ def parse_brief(brief: str, *, campaign_id: str | None = None) -> dict[str, Any]
             "max_iterations": 200,
             "wall_clock": "24h",
         },
-        "stop": {"on_plateau": {"window": 5}, "on_regression": {"patience": 3}},
+        "stop": {
+            "on_plateau": {"window": 5, "pivot": True},
+            "on_regression": {"patience": 3},
+        },
     }
 
 

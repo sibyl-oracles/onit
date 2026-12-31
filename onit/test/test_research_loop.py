@@ -195,9 +195,13 @@ class TestControllerRun:
         assert len(nums) == result["iteration_counter"]
 
     def test_plateau_stop(self, tmp_path):
-        # Fixed target reached in one iteration; scores then go flat.
+        # M15: a plateau is a pivot, not a stop.  Fixed target reached in
+        # one iteration; scores then go flat.  The loop pivots (journal +
+        # demotion) and keeps searching until the pivot limit declares it
+        # exhausted -- it never hands back "plateau" as a final status.
         d = _spec_dict(target={"metric": "nullscore", "goal": ">= 99.0"})
         d["stop"] = {"on_plateau": {"window": 3}}
+        d["budget"] = {"max_iterations": 30}
         p = tmp_path / "campaign.yaml"
         p.write_text(yaml.safe_dump(d))
         # Force identical scores: stub bench to a constant.
@@ -212,15 +216,24 @@ class TestControllerRun:
         spec = CampaignSpec.load(p)
         ctrl = CampaignController(spec, root, train_fn=const_train, bench_fn=const_bench)
         result = ctrl.run()
-        assert result["status"] == "plateau"
+        assert result["status"] == "exhausted"
         assert len(result["iterations"]) >= 3
+        assert ctrl._pivot_count >= 1
+        events = [
+            json.loads(l).get("event")
+            for l in (root / "journal.jsonl").read_text().splitlines()
+        ]
+        assert events.count("strategy_pivot") == ctrl._pivot_count
 
     def test_regression_patience_pauses(self, tmp_path):
-        # Unreachable goal so only the regression rule can end the loop.
+        # M15: a regression is a pivot, not a pause.  Unreachable goal so
+        # only the regression rule can end the loop; the loop pivots and
+        # keeps searching until the pivot limit, then reports exhausted.
         scores = iter([0.9, 0.5, 0.4])
         root = tmp_path / "camp"
         d = _spec_dict(target={"metric": "nullscore", "goal": ">= 99.0"})
         d["stop"] = {"on_regression": {"patience": 3}}
+        d["budget"] = {"max_iterations": 30}
         p = tmp_path / "campaign.yaml"
         p.write_text(yaml.safe_dump(d))
         spec = CampaignSpec.load(p)
@@ -233,7 +246,9 @@ class TestControllerRun:
 
         ctrl = CampaignController(spec, root, train_fn=train, bench_fn=bench)
         result = ctrl.run()
-        assert result["status"] == "paused"
+        assert result["status"] == "exhausted"
+        assert result["best"]["score"] == 0.9
+        assert ctrl._pivot_count >= 1
 
     def test_wall_clock_budget_stops(self, tmp_path):
         d = _spec_dict(budget={"max_iterations": 1000, "wall_clock": 1})

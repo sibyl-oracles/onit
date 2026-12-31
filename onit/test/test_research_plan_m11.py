@@ -75,11 +75,15 @@ class TestPlateauPivot:
         return c
 
     def test_pivot_false_stops_on_plateau(self, tmp_path):
-        c = self._flat_campaign(tmp_path, pivot=False)
+        # M15: even with pivot=False in the spec, a plateau pivots instead
+        # of stopping -- "pivot: false" is no longer a distinct behavior,
+        # the manual loop's pivot-on-plateau is the only behavior.  The
+        # flat campaign ends exhausted at the pivot limit, not "plateau".
+        c = self._flat_campaign(tmp_path, pivot=False, iters=40)
         result = c.run(max_wall_s=120)
-        assert result["status"] == "plateau"
+        assert result["status"] == "exhausted"
         events = [e["event"] for e in c.state.journal_entries()]
-        assert "strategy_pivot" not in events
+        assert events.count("strategy_pivot") == c._pivot_count
 
     def test_pivot_true_keeps_loop_alive(self, tmp_path):
         c = self._flat_campaign(tmp_path, pivot=True)

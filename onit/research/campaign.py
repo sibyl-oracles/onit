@@ -24,6 +24,12 @@ from onit.research.runner import bench_null, train_null
 from onit.research.spec import CampaignSpec
 from onit.research.state import CampaignState
 
+# M15: how many strategy pivots (plateau or regression) the loop may
+# execute before it declares the campaign exhausted.  The manual loop
+# tries lever after lever until something moves the metric; the auto-loop
+# now does the same.  8 pivots = 8 distinct strategy axes tried.
+PIVOT_LIMIT = 8
+
 
 class StopSignal(Exception):
     def __init__(self, reason: str) -> None:
@@ -666,11 +672,29 @@ class CampaignController:
             self._demote_rotation()
             return None
         if plateau:
-            self.state.set_status(
-                "plateau",
-                f"no improvement in {rules.plateau_window} iterations",
+            # M15: a plateau is a strategy problem, not a task problem -- the
+            # loop journals the pivot and keeps searching rather than giving
+            # up.  The manual loop would try the next lever here; so does the
+            # auto-loop.  The pivot count is capped (PIVOT_LIMIT) so a truly
+            # exhausted campaign still terminates instead of grinding to
+            # max_iterations with identical scores.
+            self.state.journal(
+                "strategy_pivot",
+                window=rules.plateau_window,
+                scores=list(window),
+                reason=f"no improvement in {rules.plateau_window} iterations",
             )
-            raise StopSignal(f"plateau: {rules.plateau_window} flat iterations")
+            self._pivot_count += 1
+            self._demote_rotation()
+            if self._pivot_count >= PIVOT_LIMIT:
+                self.state.set_status(
+                    "exhausted",
+                    f"no lever improved the metric after {self._pivot_count} pivots",
+                )
+                raise StopSignal(
+                    f"exhausted: {self._pivot_count} pivots, no lever moved the metric"
+                )
+            return None
 
         if len(scores) >= rules.regression_patience:
             tail = scores[-rules.regression_patience :]
@@ -680,11 +704,30 @@ class CampaignController:
                 else None
             )
             if best_before is not None and all(s < best_before for s in tail):
-                self.state.set_status(
-                    "paused",
-                    f"{rules.regression_patience} consecutive regressions",
+                # M15: a regression is a strategy problem, not a task
+                # problem -- the same logic that pivots a plateau applies
+                # here.  Journal the regression and keep searching instead
+                # of pausing the campaign; the pivot count still terminates
+                # a truly exhausted loop.
+                self.state.journal(
+                    "strategy_pivot",
+                    kind="regression",
+                    window=rules.regression_patience,
+                    scores=list(tail),
+                    best_before=best_before,
+                    reason=f"{rules.regression_patience} consecutive regressions",
                 )
-                raise StopSignal("regression patience exceeded")
+                self._pivot_count += 1
+                self._demote_rotation()
+                if self._pivot_count >= PIVOT_LIMIT:
+                    self.state.set_status(
+                        "exhausted",
+                        f"no lever improved the metric after {self._pivot_count} pivots",
+                    )
+                    raise StopSignal(
+                        f"exhausted: {self._pivot_count} pivots, no lever moved the metric"
+                    )
+                return None
 
 
 def _stable_target(campaign_id: str, iteration: int) -> str:
