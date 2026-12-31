@@ -48,13 +48,17 @@ class TestRun:
         return tmp_path / "root"
 
     def test_run_reaches_target(self, root):
-        out = _dispatch(f"\\research run docs/research-loop/campaign_null.yaml --root {root} --max-wall-s 60")
+        out = _dispatch(
+            f"\\research run docs/research-loop/campaign_null.yaml --root {root} --max-wall-s 60"
+        )
         assert "target_met" in out
         assert "iteration: 9" in out
         assert "best     : 0.9" in out
 
     def test_run_resumes_from_same_root(self, root):
-        _dispatch(f"\\research run docs/research-loop/campaign_null.yaml --root {root} --max-wall-s 60")
+        _dispatch(
+            f"\\research run docs/research-loop/campaign_null.yaml --root {root} --max-wall-s 60"
+        )
         out = _dispatch(f"\\research run docs/research-loop/campaign_null.yaml --root {root}")
         # Already at target: the resume is a no-op that reports the state.
         assert "target_met" in out
@@ -79,7 +83,9 @@ class TestStatusAndReport:
     @pytest.fixture()
     def root(self, tmp_path):
         root = tmp_path / "root"
-        _dispatch(f"\\research run docs/research-loop/campaign_null.yaml --root {root} --max-wall-s 60")
+        _dispatch(
+            f"\\research run docs/research-loop/campaign_null.yaml --root {root} --max-wall-s 60"
+        )
         return root
 
     def test_status(self, root):

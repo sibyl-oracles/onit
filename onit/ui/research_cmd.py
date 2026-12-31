@@ -156,9 +156,8 @@ def _progress_line(event: dict) -> str | None:
         parts.append(f"[{gpu:.2f} gpu-h, {wall:.0f}s]")
         return " ".join(parts)
     if ev == "stop":
-        return (
-            f"research: loop stopped -- {event.get('status')}"
-            + (f" ({event.get('reason')})" if event.get("reason") else "")
+        return f"research: loop stopped -- {event.get('status')}" + (
+            f" ({event.get('reason')})" if event.get("reason") else ""
         )
     return None
 

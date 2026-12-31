@@ -1087,6 +1087,7 @@ class OnIt(BaseModel):
     @research_mode.setter
     def research_mode(self, value: Any) -> None:
         self._research_mode = value
+
     timeout: int | None = Field(default=None)
     show_logs: bool = Field(default=False)
     # Show every intermediate AI turn in the text UI instead of folding
