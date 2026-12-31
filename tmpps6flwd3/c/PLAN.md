@@ -12,8 +12,8 @@
 
 ## Budget
 
-- max_iterations: 103 (used 10)
-- spend: {'gpu_hours': 0.000434, 'usd': 0.0, 'wall_s': 21.7163814179803}
+- max_iterations: 103 (used 11)
+- spend: {'gpu_hours': 0.000475, 'usd': 0.0, 'wall_s': 25.774600292977993}
 - budget extensions granted: 1
 
 ## Current best
@@ -33,6 +33,7 @@ Each hypothesis the loop tried and its measured outcome.
 | 5 | epochs | iteration 6: more training epochs (3 -> 8) (epochs) | 0.799423 | constraint_violation |
 | 7 | epochs | iteration 8: longer training (8 -> 16) (epochs) | 0.800431 | constraint_violation |
 | 9 | hidden | iteration 10: narrower, faster model (128 -> 96) (hidden) | 0.799217 | constraint_violation |
+| 10 | hidden | Slash hidden size drastically (e.g. hidden=16, single layer) to bring params under the 1e-6M cap, even knowing quality will collapse | 0.74576 | constraint_violation |
 
 ## Budget decisions
 
