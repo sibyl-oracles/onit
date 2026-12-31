@@ -54,15 +54,28 @@ Goal:   train a TTS model with UTMOSv2 >= 4.3, params < 1M, RTF < 1.0, WER less 
 Spec:   /home/you/.onit/research/train-a-tts-model/campaign.yaml
 Task:   tts-ljspeech  target utmos >= 4.3
 
+ℹ  research: deps installing: torch
+ℹ  research: deps installed: torch
 ℹ  research: iteration 1 started (iter-1)
 ℹ  research: iteration 1 score=4.21 not better than best 4.25 [0.31 gpu-h, 41m]
 ```
+
+**Dependencies install themselves (M9).**  Before the loop starts, onit
+checks the task's package manifest (`onit/research/deps.py`) and pip-installs
+what is missing — `numpy`/`torch`/`torchaudio` for `tts-ljspeech`, from the
+CPU wheel index on Linux.  Required packages failing to install abort the
+launch with the spec already written (rerunning resumes).  The real scorers
+(`utmosv2`, `jiwer`) are attempted but **optional**: when they cannot be
+installed the bench scores a journaled proxy instead — never presented as a
+real UTMOS/WER — and the mode-on reply names which metrics are proxies.  What
+was installed is journaled to `deps.json` in the campaign root.
 
 Two control verbs while it runs:
 
 ```
 \research status            checkpointed state, best, spend (safe mid-run)
-\research stop              cancel the loop (state is checkpointed; \research run resumes)
+\research stop              cancel the loop (state is checkpointed; \research resume continues it)
+\research resume            continue a checkpointed or interrupted campaign
 \research mode off          back to plain chat -- also cancels a running loop
 ```
 
@@ -151,6 +164,26 @@ python -m onit.cli research report ~/.onit/research/<id>
 
 Kill any run and re-run the same command: the controller rebuilds from
 `state.json` + `journal.jsonl` and resumes without losing an iteration.
+
+### 2.1 Interrupted or incomplete campaigns: `resume`, not `restart`
+
+Campaign state is checkpointed atomically after **every** step
+(`state.json` + `journal.jsonl` in the campaign root, plus `deps.json`
+for what was installed).  A crash, a killed process, `\research stop`,
+mode-off, or the 300 s UI guard all leave a consistent checkpoint.
+
+```
+\research resume            # most recently updated campaign under ~/.onit/research/
+\research resume <DIR>      # a specific campaign root
+```
+
+`resume` needs no spec path: it reads the checkpointed spec and state,
+says what it is continuing (`Resuming: iteration 7, status paused`),
+keeps the installed dependencies (`deps.json`, idempotent — present
+packages are never reinstalled), and reruns the same budget/stop rules.
+A campaign whose state already says `target_met` is reported, not
+relaunched.  Re-running `\research run <spec> --root <dir>` (or the
+same `\research mode on` brief) resumes too; the reply states it.
 
 ---
 

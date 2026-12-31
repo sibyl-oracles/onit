@@ -58,6 +58,7 @@ USAGE = (
     "Start (or resume) a campaign.\n"
     "  \\research status [DIR]                    Show campaign state as JSON.\n"
     "  \\research report [DIR]                    Write and show report.md.\n"
+    "  \\research resume [DIR]                   Resume a checkpointed campaign.\n"
     "  \\research mode on <GOAL + CONSTRAINTS>   Research-loop mode on.\n"
     "  \\research mode off                       Research-loop mode off."
 )
@@ -159,6 +160,10 @@ def _progress_line(event: dict) -> str | None:
         return f"research: loop stopped -- {event.get('status')}" + (
             f" ({event.get('reason')})" if event.get("reason") else ""
         )
+    if ev == "dep":
+        pkg, phase = event.get("pkg"), event.get("phase")
+        if pkg and phase:
+            return f"research: deps {phase}: {pkg}"
     return None
 
 
@@ -196,7 +201,7 @@ async def cmd_research(agent, arg: str) -> str:
             "the session.\n" + USAGE
         )
 
-    if verb in ("run", "status", "report", "mode", "stop"):
+    if verb in ("run", "status", "report", "mode", "stop", "resume"):
         pass
     elif verb == "error":
         return "\\research: " + (tokens[0] if tokens else "bad arguments")
@@ -308,6 +313,46 @@ async def cmd_research(agent, arg: str) -> str:
                 "\\research mode off ends it."
             )
 
+        # M9: a real task needs real packages.  Missing deps are installed
+        # (pip) *before* the loop starts so the campaign does not burn
+        # iterations on ModuleNotFoundError.  A required dep that fails to
+        # install aborts the launch (the spec stays written -- rerunning the
+        # same command resumes, not restarts); an optional scorer that fails
+        # downgrades that metric to its journaled proxy (M7 invariant) and
+        # the reply says so.
+        import asyncio
+
+        parsed = None
+        from ..research.spec import CampaignSpec
+
+        parsed = CampaignSpec.from_dict(__import__("yaml").safe_load(spec_path.read_text()))
+        dep_note = ""
+        if parsed.task and parsed.task != "null":
+            try:
+                from ..research.deps import ensure_task_deps
+
+                deps = await asyncio.to_thread(ensure_task_deps, parsed.task, root=spec_path.parent)
+            except Exception as exc:
+                from . import research_mode as _rm2
+
+                _rm2.turn_off(agent)
+                if getattr(agent, "chat_ui", None) is not None:
+                    agent.chat_ui.research_mode = None
+                return (
+                    "Research-loop mode ON -- launch aborted at dependency install.\n"
+                    f"Goal:   {brief}\n"
+                    f"Spec:   {spec_path}\n"
+                    f"Error:  {exc}\n\n"
+                    "Install the missing packages and rerun the same command; the\n"
+                    "spec is already written, so rerunning resumes, not restarts."
+                )
+            if deps["proxies"]:
+                dep_note = (
+                    "\nNote: "
+                    + "; ".join(deps["proxies"])
+                    + " -- scored as journaled proxies until installed."
+                )
+
         # The loop runs on a worker thread; the task handle lives on the agent
         # so \research stop / mode off can cancel it.  Progress streams to the
         # UI through the same sink \research run uses.
@@ -338,10 +383,6 @@ async def cmd_research(agent, arg: str) -> str:
 
         task.add_done_callback(_done)
 
-        parsed = None
-        from ..research.spec import CampaignSpec
-
-        parsed = CampaignSpec.from_dict(__import__("yaml").safe_load(spec_path.read_text()))
         return (
             "Research-loop mode ON -- campaign auto-launched.\n"
             f"Goal:   {brief}\n"
@@ -350,7 +391,7 @@ async def cmd_research(agent, arg: str) -> str:
             f"Root:   {spec_path.parent}\n\n"
             "The loop is running; progress streams below as it iterates.\n"
             "\\research status shows the checkpointed state,\n"
-            "\\research stop cancels the run, \\research mode off ends the mode."
+            "\\research stop cancels the run, \\research mode off ends the mode." + dep_note
         )
 
     pos, flags, errors = _flags(tokens)
@@ -381,6 +422,51 @@ async def cmd_research(agent, arg: str) -> str:
         path = controller.write_report()
         return f"Report written to {path}\n\n{path.read_text()}"
 
+    resume_note = ""
+
+    # -- resume (M9) ---------------------------------------------------------
+    # Continue a checkpointed campaign without retyping the spec path: with
+    # no argument it resumes the most recently updated campaign root under
+    # ~/.onit/research/; with a directory it resumes that one.  A campaign
+    # whose state already says target_met is reported, not relaunched.
+    if verb == "resume":
+        if pos:
+            root = Path(pos[0]).expanduser()
+        else:
+            base = Path.home() / ".onit" / "research"
+            roots = (
+                [d for d in base.glob("*") if (d / "state.json").exists()] if base.exists() else []
+            )
+            if not roots:
+                return (
+                    "\\research resume: no checkpointed campaign under "
+                    f"{base}.\nStart one with \\research mode on <brief>."
+                )
+            root = max(roots, key=lambda d: (d / "state.json").stat().st_mtime)
+        state_path = root / "state.json"
+        if not state_path.exists():
+            return f"\\research resume: no campaign state at {root}"
+        import json as _rjson
+
+        prev = _rjson.loads(state_path.read_text())
+        status = prev.get("status", "?")
+        if status == "target_met":
+            return (
+                "\\research resume: the campaign already met its target "
+                f"(iteration {prev.get('iteration_counter')}, best "
+                f"{(prev.get('best') or {}).get('score')}).\n"
+                "\\research report shows the write-up."
+            )
+        spec_path = (
+            root / "campaign.yaml" if (root / "campaign.yaml").exists() else root / "spec.json"
+        )
+        if not spec_path.exists():
+            return f"\\research resume: no spec at {spec_path}"
+        # falls through to the shared run tail with this root forced
+        pos = [str(spec_path)]
+        flags.setdefault("root", str(root))
+        resume_note = f"\nResuming: iteration {prev.get('iteration_counter', 0)}, status {status}."
+
     # verb == "run"
     if not pos:
         return "\\research run: give a campaign spec path.\n" + USAGE
@@ -388,6 +474,21 @@ async def cmd_research(agent, arg: str) -> str:
     spec_path = Path(spec).expanduser()
     if not spec_path.is_file():
         return f"\\research run: no such spec file: {spec_path}"
+
+    # Resume-awareness: a campaign root that already holds state.json means
+    # this run continues a checkpointed campaign, not a fresh one.
+    import json as _json
+
+    root_probe = Path(flags.get("root") or str(_default_root(str(spec_path))))
+    if not resume_note and (root_probe / "state.json").exists():
+        try:
+            _prev = _json.loads((root_probe / "state.json").read_text())
+            resume_note = (
+                f"\nResuming: iteration {_prev.get('iteration_counter', 0)}, "
+                f"status {_prev.get('status', '?')}."
+            )
+        except Exception:
+            resume_note = "\nResuming from the checkpointed state."
 
     root = flags.get("root") or str(_default_root(str(spec_path)))
     import asyncio
@@ -413,6 +514,16 @@ async def cmd_research(agent, arg: str) -> str:
     _sink = _make_sink(chat_ui, ui_loop)
 
     def _run():
+        from ..research.deps import ensure_task_deps
+        from ..research.spec import CampaignSpec as _CS
+
+        # M9: install the task's missing packages before iterating, so the
+        # loop does not burn iterations on ModuleNotFoundError.
+        try:
+            ensure_task_deps(_CS.load(spec_path).task, root=Path(root), progress=_sink)
+        except Exception as exc:
+            raise RuntimeError(f"dependency install failed: {exc}") from exc
+
         from ..research.campaign import run_campaign
 
         return run_campaign(spec_path, root, max_wall_s=guard, progress=_sink)
@@ -435,6 +546,7 @@ async def cmd_research(agent, arg: str) -> str:
         "Research campaign finished.\n"
         + _fmt_status(result)
         + note
+        + (resume_note if resume_note else "")
         + f"\nArtifacts: {root}"
         + f"\nJournal:   {Path(root) / 'journal.jsonl'}"
     )

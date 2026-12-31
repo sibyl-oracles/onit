@@ -1,0 +1,166 @@
+# Copyright 2025 Rowel Atienza. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Task-dependency auto-install (M9).
+
+A campaign that needs real data, torch, or a real scorer should not die on
+``ModuleNotFoundError`` three iterations in: before the loop starts, the
+missing packages for the spec's task are installed with pip and the result is
+journaled to ``deps.json`` in the campaign root.
+
+Design:
+
+- **required** packages (numpy, torch for the neural tasks) are installed
+  automatically; a failure to install is fatal to auto-launch -- the campaign
+  would only burn iterations on crash loops.
+- **optional** packages (utmosv2, jiwer -- the real scorers) are attempted,
+  but a failure is NOT fatal: the bench journals proxy scores instead
+  (the M7 invariant: a proxy is never presented as a real score).  The reply
+  names which metrics will be proxies so the user can decide to install them
+  by hand.
+- torch is installed from the CPU wheel index on Linux (the GPU wheels pull
+  a multi-GB CUDA stack a text-UI campaign does not need); macOS/Windows
+  default wheels are CPU-only already.
+- Everything is idempotent: a package that imports is never reinstalled.
+"""
+
+from __future__ import annotations
+
+import json
+import platform
+import subprocess
+import sys
+import time
+from importlib.util import find_spec
+from pathlib import Path
+from typing import Any, Callable
+
+# Per-task dependency manifest.  ``required`` failing to install aborts the
+# launch; ``optional`` failing downgrades that metric to its journaled proxy.
+TASK_DEPS: dict[str, dict[str, Any]] = {
+    "null": {},
+    "tts-tiny": {"required": ["numpy", "torch"]},
+    "tts-ljspeech": {
+        "required": ["numpy", "torch", "torchaudio"],
+        # Real scorers.  Without utmosv2 the bench scores the mel proxy;
+        # without jiwer (+ an ASR) it scores the character-error proxy.
+        "optional": {
+            "utmosv2": "utmos (quality would be a journaled mel proxy)",
+            "jiwer": "wer (intelligibility would be a journaled proxy)",
+        },
+    },
+}
+
+# torch CPU wheels on Linux; other platforms' default wheels are CPU-only.
+_TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
+_PIP_TIMEOUT_S = 1800
+
+Progress = Callable[[dict[str, Any]], None]
+
+
+def _pip_args(pkg: str) -> list[str]:
+    args = [sys.executable, "-m", "pip", "install", "--quiet", pkg]
+    if pkg == "torch" and platform.system() == "Linux":
+        args += ["--index-url", _TORCH_CPU_INDEX]
+    return args
+
+
+def _missing(pkgs: list[str]) -> list[str]:
+    missing = []
+    for pkg in pkgs:
+        mod = pkg.replace("-", "_")
+        try:
+            if find_spec(mod) is None:
+                missing.append(pkg)
+        except (ImportError, ValueError, ModuleNotFoundError):
+            # A package whose own imports break mid-scan counts as missing.
+            missing.append(pkg)
+    return missing
+
+
+def ensure_task_deps(
+    task: str,
+    *,
+    root: Path | None = None,
+    progress: Progress | None = None,
+) -> dict[str, Any]:
+    """Install the missing packages a task needs; journal the result.
+
+    Returns ``{"installed": [...], "present": [...], "failed": [...],
+    "proxies": [descriptions]}``.  Raises RuntimeError only when a *required*
+    package cannot be installed -- optional scorer failures degrade to
+    journaled proxies, never a crash.
+    """
+    manifest = TASK_DEPS.get(task, {})
+    required = list(manifest.get("required", []))
+    optional = dict(manifest.get("optional", {}))
+
+    result: dict[str, Any] = {
+        "task": task,
+        "installed": [],
+        "present": [],
+        "failed": [],
+        "proxies": [],
+        "ts": time.time(),
+    }
+
+    def _emit(**fields: Any) -> None:
+        if progress is not None:
+            progress({"event": "dep", **fields})
+
+    # Present packages are recorded, never reinstalled (idempotent resume).
+    for pkg in required + list(optional):
+        if pkg not in _missing([pkg]):
+            result["present"].append(pkg)
+            _emit(pkg=pkg, phase="present")
+
+    for pkg in required:
+        if pkg in result["present"]:
+            continue
+        _emit(pkg=pkg, phase="installing")
+        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            _pip_args(pkg), capture_output=True, text=True, timeout=_PIP_TIMEOUT_S
+        )
+        if proc.returncode == 0:
+            result["installed"].append(pkg)
+            _emit(pkg=pkg, phase="installed")
+        else:
+            result["failed"].append(pkg)
+            _emit(pkg=pkg, phase="failed", detail=(proc.stderr or "").strip()[-200:])
+    if result["failed"]:
+        raise RuntimeError(f"required packages failed to install: {', '.join(result['failed'])}")
+
+    for pkg, meaning in optional.items():
+        if pkg in result["present"]:
+            continue
+        _emit(pkg=pkg, phase="installing")
+        try:
+            proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                _pip_args(pkg), capture_output=True, text=True, timeout=_PIP_TIMEOUT_S
+            )
+        except subprocess.TimeoutExpired:
+            proc = None
+        if proc is not None and proc.returncode == 0:
+            result["installed"].append(pkg)
+            _emit(pkg=pkg, phase="installed")
+        else:
+            # Not fatal: the bench journals the proxy instead (M7 invariant).
+            result["failed"].append(pkg)
+            result["proxies"].append(meaning)
+            _emit(pkg=pkg, phase="proxy", detail=meaning)
+
+    if root is not None:
+        path = Path(root) / "deps.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, indent=2, sort_keys=True))
+    return result
