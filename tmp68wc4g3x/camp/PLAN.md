@@ -12,19 +12,21 @@
 
 ## Budget
 
-- max_iterations: 3 (used 1)
-- spend: {'gpu_hours': 0.0, 'usd': 0.0, 'wall_s': 0.0}
+- max_iterations: 3 (used 2)
+- spend: {'gpu_hours': 0.01, 'usd': 0.0, 'wall_s': 4.838220791993081}
 - budget extensions granted: 0
 
 ## Current best
 
-- none yet
+- 0.5 (iteration 1, metric nullscore)
 
 ## Strategy history
 
 Each hypothesis the loop tried and its measured outcome.
 
-_No hypotheses proposed yet._
+| iter | variable | change | score | status |
+| --- | --- | --- | --- | --- |
+| 1 | lr | Let iteration 1 finish and capture baseline score before any knob changes | 0.5 | ok |
 
 ## Next recommended step
 
