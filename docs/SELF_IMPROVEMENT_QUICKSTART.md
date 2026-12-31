@@ -21,6 +21,9 @@ guide is written so that it cannot be mistaken for a win.
 
 **Companions**: [`SELF_IMPROVEMENT.md`](SELF_IMPROVEMENT.md) — the design and
 the standing gap assessment. [`SELF_IMPROVEMENT_GAPS.md`](SELF_IMPROVEMENT_GAPS.md)
+For the **task-level** research loop (onit designs, trains, benchmarks and
+iterates on an ML system — e.g. an edge TTS model — until a numeric target is
+met), see [`RESEARCH_LOOP_PLAN.md`](RESEARCH_LOOP_PLAN.md).
 — what is built and what is not.
 
 ---
