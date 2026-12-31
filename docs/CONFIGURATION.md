@@ -33,7 +33,9 @@ The rest of this page is the full set of keys.
   instead, owner-only permissions, which the container mounts read-only.
   Writing that file is opt-in even on a keychain-less machine:
   `ONIT_ALLOW_FILE_SECRETS=1` must be set, or setup refuses and points you at
-  the keychain packages instead.
+  the keychain packages instead. On Ubuntu, follow
+  [KEYCHAIN_SETUP_UBUNTU.md](KEYCHAIN_SETUP_UBUNTU.md) when the doctor
+  reports "No usable keychain".
 
 You can also use environment variables or a project-level YAML config:
 
