@@ -17,7 +17,7 @@ Outcome signals that cost nothing: what the *next* message implies.
 
 The verifier's verdict is free but weak, and the explicit rating is strong but
 arrives zero times in a thousand tasks because it needs a human to click
-(``docs/research-loop/SELF_IMPROVEMENT.md`` §4.1).  This module is the third kind: a signal
+(``docs/research-loop/SELF_IMPROVEMENT_PLAN.md`` §4.1).  This module is the third kind: a signal
 read off the conversation that follows the answer.
 
 The reasoning is old and sound.  People say "that's not what I meant" and

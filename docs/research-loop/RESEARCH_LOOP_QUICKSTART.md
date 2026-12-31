@@ -1,0 +1,168 @@
+# Research Loop Quick Start (Loop E) — improving a target task or model
+
+**Open the text UI, state the problem and the constraints. Onit does the rest
+until the target beats the SOTA.**
+
+**Date**: December 31, 2026 · **Status**: machinery built and tested (87
+research-loop tests, M0–M6), and the loop is drivable from inside the text
+UI — mode on, prose in, loop runs. Not yet demonstrated: a full M6 TTS
+campaign run to target, or a campaign that beats a published SOTA in a
+human evaluation (the in-loop score is a proxy, §6). **This is the current
+focus of the project.**
+
+> **Not to be confused with self-improvement.** The research loop improves an
+> *external* target — a model, a dataset, a codebase — against a numeric
+> target. Onit's **self-improvement** (improving onit's *own harness*: the
+> "dream" consolidation pass, self tool coding, Loops A–D) is a separate,
+> immature track — see
+> [`SELF_IMPROVEMENT_QUICKSTART.md`](SELF_IMPROVEMENT_QUICKSTART.md).
+
+Implements [`RESEARCH_LOOP_PLAN.md`](RESEARCH_LOOP_PLAN.md) (Loop E).
+Companion: [`SELF_IMPROVEMENT_QUICKSTART.md`](SELF_IMPROVEMENT_QUICKSTART.md) covers
+Loops A–D (improving onit's *own harness*; Loop E improves an *external ML
+system* — a model, a dataset, a codebase).
+
+---
+
+## 1. The whole thing in the text UI (the recommended path)
+
+Start onit's text UI, then:
+
+**Step 1 — turn on research-loop mode and state the problem in one line:**
+
+```
+\research mode on train a TTS model with MOS >= 4.3, params < 10M, RTF < 1.0
+```
+
+**Step 2 — the prompt confirms the mode and carries the goal:**
+
+```
+⟳research·train a TTS model with MOS >= 4.3… ✎
+```
+
+**Step 3 — talk. Onit does the rest.** Anything you type becomes a research
+brief: the model restates the goal for confirmation, writes the campaign
+spec, starts the loop, and iterates — propose one change → train under the
+budget sandbox → score on the frozen bench → record — until the target beats
+the SOTA or a stop condition fires. It tells you which stop fired and where
+the artifacts are.
+
+```
+⟳research·… ok, start the loop
+⟳research·… campaign tts-edge-v1 running · 12 iterations · best 4.35 · on_plateau
+```
+
+**Step 4 — check on it (works while mode is on):**
+
+```
+\research status            current phase, iteration, best score, spend
+\research report            rewrites + shows report.md
+\research mode off          back to plain chat
+```
+
+That's it. The model owns the judgment; the controller code owns the loop
+invariants (§5), so "onit does the rest" does not mean "onit is free to
+loosen its own constraints."
+
+### 1.1 Prefer explicit control? `\research run` takes a spec file
+
+If you already have a `campaign.yaml` (§3), skip mode entirely:
+
+```
+\research run campaigns/sota_tts.yaml --max-wall-s 300
+\research status
+\research report
+```
+
+Same loop, same default root (`~/.onit/research/<campaign-id>/`) — a
+campaign started in chat resumes from the CLI and the other way round.
+Without an explicit `--max-wall-s`, the UI applies a 300 s guard so a
+forgotten session can't quietly own the machine: the run checkpoints as
+`paused` and re-running the same command resumes it. The guard is a
+courtesy, not a budget; for a long unattended campaign pass a real
+`--max-wall-s` or run from the CLI.
+
+---
+
+## 2. The same thing from the CLI (no UI needed)
+
+```bash
+# smoke: deterministic null fixture, target met in 9 iterations, <60 s
+python -m onit.cli research run docs/research-loop/campaign_null.yaml --root /tmp/qs_null --max-wall-s 60
+# real spec
+python -m onit.cli research run campaigns/sota_tts.yaml
+python -m onit.cli research status ~/.onit/research/<id>
+python -m onit.cli research report ~/.onit/research/<id>
+```
+
+Kill any run and re-run the same command: the controller rebuilds from
+`state.json` + `journal.jsonl` and resumes without losing an iteration.
+
+---
+
+## 3. What "the problem and constraints" look like
+
+Whether you say it in prose (§1) or write it as YAML, it's the same three
+parts — a **numeric target**, **hard constraints**, and a **budget**:
+
+```yaml
+id: tts-edge-v1
+task: tts
+target:
+  metric: utmos
+  goal: ">= 4.3"          # beat published SOTA in the size class
+constraints:
+  params: "< 10M"
+  rtf: "< 1.0"            # real-time factor on edge CPU
+budget:
+  max_iterations: 40
+  wall_clock: 14d
+sota:                     # citation-gated: every number carries a source URL
+  - name: Matcha-TTS
+    params: 32.1
+    rtf: 0.0199
+    score: null           # unverifiable → excluded from headroom
+    metric: MOS
+    source: https://arxiv.org/abs/2309.03199
+```
+
+In prose mode the model writes this file for you; you can read it back at
+`~/.onit/research/<campaign-id>/spec.json`. Improving an **existing** model
+instead of designing one? Add a `base:` block (repo, weights, baseline
+scores) — the base is scored on your ruler first and each iteration trains
+from a copy.
+
+---
+
+## 4. What happens on each run
+
+| Phase | What onit does | Gate |
+|---|---|---|
+| 0 — Scout | cited SOTA table; states the headroom | every number cited |
+| 0.5 — Baseline | base model scored on your ruler | base satisfies constraints |
+| 1 — Design | dataset plan, architecture, bench protocol; critic-reviewed | claims trace to citations |
+| 2 — Build | dataset + splits frozen before training | holdout unreachable from the loop |
+| 3 — Iterate | one change → train → score → ledger | constraint violation kills the iteration |
+| 4 — Finalize | holdout once, constraint audit, demo + smoke test, `report.md` | failing demo never ships |
+
+Stop conditions — the only exits: **target met, plateau, regression,
+budget exhausted, or user interrupt** (checkpoint + resume).
+
+---
+
+## 5. What the controller enforces no matter what the model says
+
+1. One variable per iteration (that is what makes attribution possible).
+2. Holdout is touched exactly once, in Phase 4.
+3. Every scored number comes from `bench.py`, never from the model's claims.
+4. Budget is a hard ceiling; over-budget runs are killed and journaled.
+5. Constraints can only be tightened by the user, never by the agent.
+6. The ledger is append-only; results are superseded, never deleted.
+7. Stop conditions are the only exits.
+
+## 6. The proxy caveat (read before quoting any result)
+
+The in-loop metric (e.g. UTMOS) is an **objective proxy** — no human
+listening test runs inside the loop. Claiming a SOTA-beating result means
+running the human evaluation **after** Phase 4, outside the loop, on the
+frozen protocol. The loop runs unattended; the claim does not.

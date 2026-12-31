@@ -15,7 +15,7 @@
 
 Loop B: the playbook.  Durable tactics, distilled from what happened.
 
-This is the main event of ``docs/research-loop/SELF_IMPROVEMENT.md``.  Layer 0 records
+This is the main event of ``docs/research-loop/SELF_IMPROVEMENT_PLAN.md``.  Layer 0 records
 what happened; Loop A recalls the last time this came up.  This is the
 third thing: the *generalisation*.  Not "last time you asked this, the
 search was slow" but "when a search returns a file whose name matches

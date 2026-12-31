@@ -3,7 +3,7 @@
 **Status**: **All six phases implemented** (see §3.5, §4.4, §5.4, §6.6, §7.5 and §8.4).
 **Date**: August 2026 · *Revised August 09, 2026 — reconciled with a second review (§11); Phases 1 and 3 shipped. Revised August 18, 2026 — Phase 2 shipped (§4.4), then Phase 6 (§8.4), then Phase 4 (§6.6); **Phase 0.5 complete**. Revised August 19, 2026 — Phase 5 shipped behind a default-off flag (§7.5); its benchmark gate is **not** yet passed.*
 **Source**: [Six Agent Harness Capabilities for Higher Model Performance](https://developer.nvidia.com/blog/six-agent-harness-capabilities-for-higher-model-performance/) (NVIDIA, NOOA framework)
-**Companion**: [`SELF_IMPROVEMENT.md`](SELF_IMPROVEMENT.md) — Phases 1–4 and 6 here are
+**Companion**: [`SELF_IMPROVEMENT_PLAN.md`](SELF_IMPROVEMENT_PLAN.md) — Phases 1–4 and 6 here are
 that plan's **Phase 0.5**. Its §1.1 explains why they must land before its baseline is
 pinned. Schedule from there, not from this document alone.
 
@@ -37,7 +37,7 @@ code-as-action with a **sandboxed interpreter** instead of a shared heap.
 ### Build order
 
 Ordered by (payoff ÷ effort), not by the article's numbering. Phases 1–4 and 6 together
-are **Phase 0.5** of [`SELF_IMPROVEMENT.md`](SELF_IMPROVEMENT.md#L519) — they must all land
+are **Phase 0.5** of [`SELF_IMPROVEMENT_PLAN.md`](SELF_IMPROVEMENT_PLAN.md#L519) — they must all land
 before that plan pins its baseline, because each one changes a metric it records:
 
 ```
@@ -61,7 +61,7 @@ it cannot survive it. It is also the largest, riskiest item and can lose accurac
 8B-class models. Either land it after the memory track has an honest reading, or accept
 that it forces a baseline re-pin and say so out loud when it does.
 
-**Why this schedule costs nothing.** `SELF_IMPROVEMENT.md` is blocked on trajectory
+**Why this schedule costs nothing.** `SELF_IMPROVEMENT_PLAN.md` is blocked on trajectory
 accrual — its holdout wants ≈100 recorded tasks and `onit learn` reports 10. That is a wait
 measured in weeks of real usage. This track needs no data, so it runs inside the wait
 rather than competing for the slot after it.
@@ -388,7 +388,7 @@ same way `sandbox_download_file` is already intercepted at
    somewhere to put things.
 
    **Coordinate with the memory track.** This is the harness-level primitive for
-   model-written memory; `SELF_IMPROVEMENT.md` Loops A and B are the *learned* version of
+   model-written memory; `SELF_IMPROVEMENT_PLAN.md` Loops A and B are the *learned* version of
    the same idea. From the model's side they are one tool family, and shipping them under
    two naming schemes means it uses neither well. Share the on-disk root and the path-jail
    implementation with Phase 4's result store. **Do not share the scope**: notes are
@@ -459,7 +459,7 @@ offered, rather than offering a tool that could only fail.
 **Two things deliberately not done.**
 
 *No cross-session memory.* Notes live under `data_path` and die with it. The path from
-here to durable memory is `SELF_IMPROVEMENT.md`'s Loop B Reflector — offline and gated —
+here to durable memory is `SELF_IMPROVEMENT_PLAN.md`'s Loop B Reflector — offline and gated —
 not a shared directory, and this phase does not shorten it.
 
 *No context editing.* The plan's §4.1 named `drop_context_block` and
@@ -646,7 +646,7 @@ This is the largest baseline shift of the five Phase 0.5 items. The trajectory s
 both toward zero on the *same run*. Any `eval/baseline.json` pinned before this lands is
 measuring a different harness. Two consequences:
 
-- It must land **before** `SELF_IMPROVEMENT.md` freezes its holdout, or force a re-pin.
+- It must land **before** `SELF_IMPROVEMENT_PLAN.md` freezes its holdout, or force a re-pin.
 - Do not read a post-Phase-4 drop in `compactions` as a learning win. It is this change.
 
 Corollary worth stating plainly: pass-by-reference **reduces** compaction pressure, it does
@@ -728,7 +728,7 @@ this replaced it.
 
 **Baseline impact.** §6.5's warning stands and is now live: `truncations` and `compactions`
 both drop on the same run, so any `eval/baseline.json` pinned before this commit is
-measuring a different harness. This landed before `SELF_IMPROVEMENT.md` froze its holdout,
+measuring a different harness. This landed before `SELF_IMPROVEMENT_PLAN.md` froze its holdout,
 so no re-pin is owed — but a post-Phase-4 drop in `compactions` is this change, not a
 learning win.
 
@@ -926,7 +926,7 @@ Every piece of that state lives in local variables inside `chat()` —
    ([`_setup_session`](../onit/onit.py#L1357) already handles `resume_session_id`).
 5. Feed `tool_call_history` from a resumed state into the instruction, so a continued
    session knows what has already been attempted.
-6. **Coordinate with `docs/research-loop/SELF_IMPROVEMENT.md`.** Layer 0 (trajectory recording) is
+6. **Coordinate with `docs/research-loop/SELF_IMPROVEMENT_PLAN.md`.** Layer 0 (trajectory recording) is
    already implemented and wants this same object — `RunState` should be what
    `_record_trajectory` serializes, rather than a parallel structure that drifts from it.
 
@@ -1043,16 +1043,16 @@ biggest architectural gap." Recorded here are the differences that changed this 
 ### 11.1 What it got right that this document missed
 
 **A long-term memory subsystem, ranked #1.** This document treated
-[`SELF_IMPROVEMENT.md`](SELF_IMPROVEMENT.md) as a footnote in Phase 6; the second review
+[`SELF_IMPROVEMENT_PLAN.md`](SELF_IMPROVEMENT_PLAN.md) as a footnote in Phase 6; the second review
 made it the headline, and it was right to. The convergence is real —
-[`SELF_IMPROVEMENT.md`](SELF_IMPROVEMENT.md#L519) already specifies `onit/learn/recall.py`
+[`SELF_IMPROVEMENT_PLAN.md`](SELF_IMPROVEMENT_PLAN.md#L519) already specifies `onit/learn/recall.py`
 and `onit/learn/playbook.py`, and [`trajectory.py:188`](../onit/learn/trajectory.py#L165)
 already carries `learned_context` with `playbook_version` and `episodes_used`, wired for
 exactly this.
 
 Its sharpest point: the highest-impact next step may be **finishing a roadmap that already
 exists** rather than starting a new one. That reframing produced §1.1 of
-`SELF_IMPROVEMENT.md` and the Phase 0.5 schedule above, which is a better answer than
+`SELF_IMPROVEMENT_PLAN.md` and the Phase 0.5 schedule above, which is a better answer than
 either document reached alone.
 
 Two caveats retained. Memory is not one of the six capabilities — the second review says so
@@ -1060,7 +1060,7 @@ itself ("plus a long-term memory subsystem"), making it an extension rather than
 And its **SQLite-everywhere** proposal was resolved as a split, not adopted: the playbook
 stays JSON (small, delta-edited, git-diffable, matching invariants I2/I3); trajectories get
 a derived, rebuildable SQLite *index* at Phase 1, where retrieval scale actually justifies
-it. See `SELF_IMPROVEMENT.md` §4.0.
+it. See `SELF_IMPROVEMENT_PLAN.md` §4.0.
 
 ### 11.2 Corrections carried into this document
 

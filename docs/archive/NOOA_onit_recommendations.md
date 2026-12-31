@@ -61,9 +61,9 @@ return results[:5]
 
 **What NOOA says:** Durable, typed state lives on the agent object, not just in conversation history. Fields are model-visible and passed by reference.
 
-**What Onit has today:** State lives entirely in the conversation history (the `messages` list in `chat()`). There is no agent object with typed fields. The `learn/` package records trajectories to disk but doesn't inject state back into the agent. The `SELF_IMPROVEMENT.md` doc explicitly acknowledges this: *"OnIt today is a static agent: the prompt, the tool set, the loop policy and the model are fixed at process start."*
+**What Onit has today:** State lives entirely in the conversation history (the `messages` list in `chat()`). There is no agent object with typed fields. The `learn/` package records trajectories to disk but doesn't inject state back into the agent. The `SELF_IMPROVEMENT_PLAN.md` doc explicitly acknowledges this: *"OnIt today is a static agent: the prompt, the tool set, the loop policy and the model are fixed at process start."*
 
-**Recommended change:** Introduce an `Agent` base class (similar to NOOA's) with typed, durable fields. An agent's state — preferences, learned facts, ongoing task context — should live on the object and persist across turns and sessions. The `learn/` trajectory store is the right substrate for this; Phase 1 (Recall) and Phase 2 (Playbook) in `SELF_IMPROVEMENT.md` are the implementation plan. The `build_record()` function in `src/learn/trajectory.py` already has the `learned_context` field ready for this.
+**Recommended change:** Introduce an `Agent` base class (similar to NOOA's) with typed, durable fields. An agent's state — preferences, learned facts, ongoing task context — should live on the object and persist across turns and sessions. The `learn/` trajectory store is the right substrate for this; Phase 1 (Recall) and Phase 2 (Playbook) in `SELF_IMPROVEMENT_PLAN.md` are the implementation plan. The `build_record()` function in `src/learn/trajectory.py` already has the `learned_context` field ready for this.
 
 ---
 
@@ -81,7 +81,7 @@ return results[:5]
 
 **What NOOA says:** An agent-curated SQLite store with typed relationships (supports, contradicts, derived-from), background reflection for consolidation, spontaneous memory surfacing, and pass-by-reference to live state.
 
-**What Onit has today:** The `learn/` package (Phase 0) records trajectories as JSONL files — `{task, response, timestamp}` plus tool-call details. This is read-only recording; nothing is injected back. The `SELF_IMPROVEMENT.md` roadmap already plans this as Phase 1 (episodic recall) and Phase 2 (playbook/procedural memory), citing ACE, Reflexion, and Memp as precedents.
+**What Onit has today:** The `learn/` package (Phase 0) records trajectories as JSONL files — `{task, response, timestamp}` plus tool-call details. This is read-only recording; nothing is injected back. The `SELF_IMPROVEMENT_PLAN.md` roadmap already plans this as Phase 1 (episodic recall) and Phase 2 (playbook/procedural memory), citing ACE, Reflexion, and Memp as precedents.
 
 **Recommended change:** This is the highest-ROI change and the one most directly validated by NOOA's results (+11.8 points on ARC-AGI-3). Implement:
 
@@ -105,7 +105,7 @@ return results[:5]
 | **6** | Programmable loop engineering | `src/model/serving/chat.py` | Days |
 | **7** | Model-callable harness APIs | `src/model/serving/chat.py`, new tools | Days |
 
-The good news is that Onit's `SELF_IMPROVEMENT.md` already has a well-researched roadmap that converges with NOOA's recommendations. The trajectory recording (Phase 0) is done. The next step — Phase 2 (Playbook) with Phase 1 (Recall) as a ride-along — is exactly what NOOA's memory subsystem validates as the highest-impact change.
+The good news is that Onit's `SELF_IMPROVEMENT_PLAN.md` already has a well-researched roadmap that converges with NOOA's recommendations. The trajectory recording (Phase 0) is done. The next step — Phase 2 (Playbook) with Phase 1 (Recall) as a ride-along — is exactly what NOOA's memory subsystem validates as the highest-impact change.
 
 ---
 
@@ -117,4 +117,4 @@ The good news is that Onit's `SELF_IMPROVEMENT.md` already has a well-researched
 - `src/type/tools.py` — ToolRegistry and ToolHandler
 - `src/learn/trajectory.py` — trajectory recording (Phase 0)
 - `src/learn/config.py` — autonomy levels
-- `docs/research-loop/SELF_IMPROVEMENT.md` — the existing self-improvement roadmap
+- `docs/research-loop/SELF_IMPROVEMENT_PLAN.md` — the existing self-improvement roadmap

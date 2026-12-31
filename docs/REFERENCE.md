@@ -1,7 +1,7 @@
 # Reference
 
 External sources behind OnIt's design. Per-document citation lists live with the
-documents that use them — see [`SELF_IMPROVEMENT.md`](SELF_IMPROVEMENT.md) §Sources for
+documents that use them — see [`SELF_IMPROVEMENT_PLAN.md`](SELF_IMPROVEMENT_PLAN.md) §Sources for
 the self-improvement literature and
 [`archive/NOOA_onit_recommendations.md`](archive/NOOA_onit_recommendations.md)
 §References for the harness-capability papers. This file collects the primary ones.
@@ -46,7 +46,7 @@ signal and the numbers as journalism until the primary NVIDIA publication is ava
 | Source | Use in OnIt |
 |---|---|
 | [Six Agent Harness Capabilities for Higher Model Performance](https://developer.nvidia.com/blog/six-agent-harness-capabilities-for-higher-model-performance/) (NVIDIA, NOOA framework) | The six-capability scorecard driving [`HARNESS_CAPABILITIES.md`](HARNESS_CAPABILITIES.md) |
-| [Awesome-Self-Improving-Agents](https://github.com/FrontisAI/Awesome-Self-Improving-Agents) | Survey feeding [`SELF_IMPROVEMENT.md`](SELF_IMPROVEMENT.md) |
+| [Awesome-Self-Improving-Agents](https://github.com/FrontisAI/Awesome-Self-Improving-Agents) | Survey feeding [`SELF_IMPROVEMENT_PLAN.md`](SELF_IMPROVEMENT_PLAN.md) |
 
 ## Protocols
 

@@ -32,7 +32,7 @@ them back.
 **Scope is deliberate and narrow.**  Notes are session state: they live under
 ``data_path``, which is the session isolation boundary, and they die with it.
 Cross-session learning is a different thing with different rules — see
-``SELF_IMPROVEMENT.md``, Loops A and B — and the path from one to the other is
+``SELF_IMPROVEMENT_PLAN.md``, Loops A and B — and the path from one to the other is
 that document's offline, gated Reflector, never a shared directory.
 """
 

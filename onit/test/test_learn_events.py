@@ -2,7 +2,7 @@
 
 What is being protected here.  That lifecycle events land in the *same* store
 as the trajectories they are about — two logging systems that agree about what
-happened is the entire point (SELF_IMPROVEMENT.md §4.4) — and that a new
+happened is the entire point (SELF_IMPROVEMENT_PLAN.md §4.4) — and that a new
 record kind cannot silently corrupt the task summary the CLI prints.  Plus the
 lifecycle policy: thresholds that propose, never act, and a deletion that is
 always soft.

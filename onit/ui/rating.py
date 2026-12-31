@@ -18,7 +18,7 @@
 The web UI has had a thumbs-up for months.  The text UI has had none, and
 the corpus says what that costs: **zero** explicit ratings across 1,010
 recorded tasks, because the only way to leave one was to open a browser
-(``docs/research-loop/SELF_IMPROVEMENT.md`` §3.0, gap 3).  A signal that needs a
+(``docs/research-loop/SELF_IMPROVEMENT_PLAN.md`` §3.0, gap 3).  A signal that needs a
 different application to arrive is not a signal the terminal has.
 
 **Why this is worth having when the implicit signals exist.**  The implicit

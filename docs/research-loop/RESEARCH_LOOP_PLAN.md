@@ -1,9 +1,19 @@
-# The Research Loop — OnIt as an Autonomous ML Research Campaign
+# The Research Loop (Loop E) — OnIt as an Autonomous ML Research Campaign
 
-Status: **proposal** (Loop E). Companion to [SELF_IMPROVEMENT.md](SELF_IMPROVEMENT.md),
-which covers Loops A–D (improving the *harness*). Loop E improves a **target task**
+Status: **plan, M0–M6 implemented and tested; current focus of the project**
+(Loop E). Companion to [SELF_IMPROVEMENT_PLAN.md](SELF_IMPROVEMENT_PLAN.md),
+which covers Loops A–D (**self-improvement**: improving the *harness* itself —
+the "dream" consolidation pass, self tool coding — a built-but-immature track
+that is not the current focus). Loop E improves a **target task**
 — onit designs, trains, benchmarks and iterates on an ML system until a
 user-supplied target is met.
+
+**Terminology, used consistently across the docs in this folder:**
+
+| Term | Means | Status |
+|---|---|---|
+| **Research loop** (Loop E) | onit improving an external target (model, dataset, codebase) against a numeric target | current focus; M0–M6 built and tested; quick start: [`RESEARCH_LOOP_QUICKSTART.md`](RESEARCH_LOOP_QUICKSTART.md) |
+| **Self-improvement** (Loops A–D) | onit improving its own harness (memory, reflection, skills; the `dream` pass; self tool coding) | built but immature — A/B unrun, not the current focus; quick start: [`SELF_IMPROVEMENT_QUICKSTART.md`](SELF_IMPROVEMENT_QUICKSTART.md) |
 
 ## 1. Problem statement
 
@@ -225,7 +235,7 @@ Loop until stop conditions fire.
 ## 6. The components
 
 ### 6.1 Benchmarking and scoring (`bench.py`, `scorers/`)
-The ruler is sacred (the core lesson of `SELF_IMPROVEMENT.md` §3). Rules:
+The ruler is sacred (the core lesson of `SELF_IMPROVEMENT_PLAN.md` §3). Rules:
 - Primary metric must be computable by deterministic code or a frozen model
   (e.g. UTMOS checkpoint), never "ask an LLM to judge quality" for the primary.
 - Every metric definition, model checkpoint, and comparison baseline is
@@ -282,10 +292,12 @@ plumbing before burning GPU-hours.
 | M3 | Dataset + train runner with sandbox | fake-model budget exceed → killed + journaled |
 | M4 | bench.py + ledger + plateau stop | seeded ledger with 5-iteration plateau → loop stops, report written |
 | M5 | Demo builder + report | demo boots and answers a smoke request |
-| M6 | Full TTS campaign | final model meets constraints on target hardware; report compares vs frozen SOTA table |
+| M6 | Full TTS campaign | final model meets constraints on target hardware; report compares vs frozen SOTA table — **machinery verified** (a live 1-iteration slice of `tts-tiny` trains and scores, 2026-12-31); the full 40-iteration / 14-day campaign to target has **not** been run yet |
 
-**Status (2026-12-31): M0–M6 implemented and tested; the loop is also
-drivable from the text UI** — `onit/research/`
+**Status (2026-12-31): M0–M6 machinery implemented and tested; the loop is
+also drivable from the text UI. Not yet done: a full M6 TTS campaign run to
+target (40 iterations, 14-day budget) and a human-evaluation demo that beats
+published SOTA.** — `onit/research/`
 now carries `sota.py` (M1), `critic.py` (M2), `sandbox.py` (M3), `bench.py`
 (M4), `demo.py` (M5), `tasks.py` (M6, with the `tts-tiny` real-torch task);
 `campaigns/sota_tts.yaml` is the M1/M6 TTS campaign spec, with every number
