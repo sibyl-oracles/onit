@@ -2019,6 +2019,12 @@ class TestVenvKeychain:
     def _venv(self, monkeypatch, *, secretstorage=False):
         monkeypatch.setattr(setup_mod, "_interpreter_is_venv", lambda: True)
         monkeypatch.setattr(setup_mod, "_secretstorage_importable", lambda: secretstorage)
+        # The runner has a live D-Bus session with a reachable Secret
+        # Service; left unstubbed, these probe the real bus and the doctor
+        # takes the "reachable" branch instead of the one under test (which
+        # passed wherever there was no bus, and failed only on CI).
+        monkeypatch.setattr(setup_mod, "_secret_service_reachable", lambda: False)
+        monkeypatch.setattr(setup_mod, "_secret_service_present", lambda: False)
         monkeypatch.setattr(setup_mod, "KEYRING_AVAILABLE", True)
         monkeypatch.setattr(setup_mod, "_keyring_usable", lambda: False)
         monkeypatch.setattr(setup_mod, "_keyring_backend", lambda: None)
