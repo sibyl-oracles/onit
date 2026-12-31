@@ -134,8 +134,11 @@ def parse_brief(brief: str, *, campaign_id: str | None = None) -> dict[str, Any]
         "target": target,
         "constraints": constraints,
         "budget": {
-            "max_iterations": 30,
-            "wall_clock": "12h",
+            # M12: 30 iterations is the null fixture's budget; a real ML
+            # task needs room to move the metric (and every brief-set
+            # campaign that hit 30 with best=- was stopped by this).
+            "max_iterations": 200,
+            "wall_clock": "24h",
         },
         "stop": {"on_plateau": {"window": 5}, "on_regression": {"patience": 3}},
     }

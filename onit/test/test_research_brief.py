@@ -65,5 +65,5 @@ class TestParseBrief:
 
     def test_budget_defaults_are_loop_sized(self):
         d = parse_brief(BRIEF)
-        assert d["budget"]["max_iterations"] == 30
-        assert d["budget"]["wall_clock"] == "12h"
+        assert d["budget"]["max_iterations"] == 200
+        assert d["budget"]["wall_clock"] == "24h"

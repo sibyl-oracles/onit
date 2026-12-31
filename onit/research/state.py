@@ -166,10 +166,15 @@ class CampaignState:
     def scores(self) -> list[float]:
         import math
 
+        # M12: constraint_violation iterations carry a real frozen-bench
+        # score too.  Excluding them left the stop rules blind when every
+        # iteration violated (e.g. the target metric pinned as a constraint):
+        # `scores` stayed empty, plateau/regression never fired, and the loop
+        # ground to max_iterations looking like it had done nothing.
         return [
             it["score"]
             for it in self.data["iterations"]
-            if it.get("status") == "ok"
+            if it.get("status") in ("ok", "constraint_violation")
             and isinstance(it.get("score"), (int, float))
             and math.isfinite(it["score"])
         ]

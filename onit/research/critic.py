@@ -98,11 +98,17 @@ class NullCritic:
     """
 
     ROTATION = [
-        ("lr_schedule", "cosine decay", 0.02),
-        ("data_mix", "add accented subset", 0.03),
-        ("depth", "reduce layers, widen channels", 0.01),
-        ("distillation", "add Kokoro-82M teacher KD loss", 0.05),
-        ("quantization", "int8 weight-only QAT", 0.00),
+        # M12: every lever maps to a knob the tts-ljspeech trainer actually
+        # consumes (epochs / hidden / lr).  The previous rotation proposed
+        # lr_schedule / data_mix / depth / distillation / quantization --
+        # variables the trainer silently ignores, so "one change per
+        # iteration" changed nothing and every iteration measured the same
+        # default model.
+        ("epochs", "more training epochs (3 -> 8)", 0.05, {"epochs": 8}),
+        ("hidden", "wider acoustic model (128 -> 192)", 0.04, {"hidden": 192}),
+        ("lr", "lower learning rate (1e-3 -> 3e-4)", 0.02, {"lr": 3e-4}),
+        ("epochs", "longer training (8 -> 16)", 0.03, {"epochs": 16}),
+        ("hidden", "narrower, faster model (128 -> 96)", 0.01, {"hidden": 96}),
     ]
 
     # Levers keyed to constraint metrics (M10, M10.2).  When an iteration
@@ -147,11 +153,11 @@ class NullCritic:
                 variable, change, gain, extra = lever
                 proposal_params: dict[str, Any] = {"variable": variable, **extra}
             else:
-                variable, change, gain = self.rotation[n % len(self.rotation)]
-                proposal_params = {"variable": variable}
+                variable, change, gain, extra = self.rotation[n % len(self.rotation)]
+                proposal_params = {"variable": variable, **extra}
         else:
-            variable, change, gain = self.rotation[n % len(self.rotation)]
-            proposal_params = {"variable": variable}
+            variable, change, gain, extra = self.rotation[n % len(self.rotation)]
+            proposal_params = {"variable": variable, **extra}
         reason = (
             f"rule table: {variable} targets the violated constraint"
             if violated

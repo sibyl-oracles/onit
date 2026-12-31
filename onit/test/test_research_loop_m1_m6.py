@@ -310,6 +310,59 @@ class TestCritic:
         second = c.next_hypothesis(state, None)["variable"]
         assert first != second
 
+    def test_null_critic_levers_carry_runner_params(self):
+        """M12 regression: the rotation must propose knobs the runner
+        actually consumes.  The old rotation (lr_schedule/data_mix/depth/
+        distillation/quantization) was silently ignored by the trainer, so
+        every iteration measured the same default model."""
+        c = NullCritic(_spec())
+        state = type("S", (), {"data": {"iteration_counter": 0}})()
+        for i in range(len(c.rotation)):
+            state.data["iteration_counter"] = i
+            raw = c.next_hypothesis(state, None)
+            assert any(k in raw["params"] for k in ("epochs", "hidden", "lr")), (
+                f"lever {i} carries no runner knob: {raw['params']}"
+            )
+
+    @_requires_torch
+    def test_violated_iterations_count_as_measurements(self, tmp_path):
+        """M12 regression: when the target metric is also a constraint and
+        every iteration violates it, the loop must still record spend, best
+        and per-iteration scores -- not run to budget with best=- and spend 0."""
+        spec = _spec(
+            id="m12-measure",
+            task="tts-tiny",
+            target={"metric": "score", "goal": ">= 0.99"},  # unreachable
+            constraints={"params": "< 0.000001M"},  # impossible: model > 0
+            budget={"max_iterations": 3},
+        )
+        res = CampaignController(spec, tmp_path / "c").run(max_wall_s=120)
+        assert res["status"] == "stopped"
+        assert res["iteration_counter"] == 3
+        # Spend is now recorded even for violating iterations.
+        assert res["spend"]["wall_s"] > 0
+        # best carries the (finite) measured score; status never target_met.
+        assert res["best"] is not None
+        assert res["best"]["score"] == max(
+            it["score"] for it in res["iterations"] if it.get("score") is not None
+        )
+        assert all(it["status"] == "constraint_violation" for it in res["iterations"])
+
+    @_requires_torch
+    def test_violating_score_never_satisfies_target(self, tmp_path):
+        """M12: a score from an iteration whose constraints failed must not
+        stop the campaign as target_met -- the params constraint was violated
+        even though the score cleared the goal."""
+        spec = _spec(
+            id="m12-notmet",
+            task="tts-tiny",
+            target={"metric": "score", "goal": ">= 0.1"},
+            constraints={"params": "< 0.000001M"},  # always violated
+            budget={"max_iterations": 3},
+        )
+        res = CampaignController(spec, tmp_path / "c").run(max_wall_s=120)
+        assert res["status"] != "target_met"
+
     def test_broken_critic_does_not_crash_the_loop(self, tmp_path):
         """A critic that raises or returns garbage is journaled, and the
         campaign continues with the runner's defaults (plan 6.2)."""

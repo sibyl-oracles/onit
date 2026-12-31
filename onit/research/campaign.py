@@ -561,6 +561,19 @@ class CampaignController:
                     # next hypothesis is chosen (invariant 5 intact: the
                     # constraints themselves are never relaxed).
                     self._critic_violation = list(violated)
+                    # M12: a violating iteration is still a real measurement
+                    # of the frozen bench.  The M10 code returned before
+                    # add_spend and never touched best, so a campaign whose
+                    # target doubles as a constraint (utmos >= 4.3) spent 30
+                    # iterations with best=- and spend 0 -- nothing the stop
+                    # rules or the plan could see.  Record the spend and the
+                    # measured score (status stays constraint_violation, so
+                    # target_met can never fire off a violating score).
+                    st.add_spend(gpu_hours=gpu, wall_s=wall)
+                    prev_best = st.data["best"]
+                    if prev_best is None or score > prev_best["score"]:
+                        st.data["best"] = {"score": score, "iteration": n}
+                        st.save()
                     return n
                 # Non-violating iteration: reset the consecutive-violation
                 # streak -- patience counts *consecutive* violations only.
@@ -584,7 +597,12 @@ class CampaignController:
             spend=dict(st.data["spend"]),
         )
 
-        if self.spec.goal.met(score):
+        # M12: a violating iteration's score must never satisfy the target
+        # (the score is measured, but the iteration failed its constraints);
+        # the M10 test pins this -- params violated while score >= goal is
+        # NOT success.  The violation branch returns early, so reaching here
+        # with `_critic_violation` still set means THIS iteration violated.
+        if self.spec.goal.met(score) and not self._critic_violation:
             st.set_status(
                 "target_met",
                 f"{self.spec.metric}={score:.4f} {self.spec.goal}",
@@ -608,8 +626,20 @@ class CampaignController:
         best = self.state.data["best"]
 
         if rules.on_target and best and self.spec.goal.met(best["score"]):
-            self.state.set_status("target_met", f"best={best['score']:.4f}")
-            raise StopSignal("target met (recovered from state)")
+            # M12: `best` may now carry a constraint_violation iteration's
+            # score (violations are measurements).  A best that came from a
+            # violating iteration does not satisfy the target.
+            best_it = next(
+                (
+                    i
+                    for i in reversed(self.state.data["iterations"])
+                    if i.get("n") == best.get("iteration")
+                ),
+                None,
+            )
+            if best_it is None or best_it.get("status") != "constraint_violation":
+                self.state.set_status("target_met", f"best={best['score']:.4f}")
+                raise StopSignal("target met (recovered from state)")
 
         # M11: plateau is a pivot, not a stop, unless the user opted out via
         # stop.on_plateau.window with pivot disabled... the default loop
