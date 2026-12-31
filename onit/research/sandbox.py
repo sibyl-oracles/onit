@@ -147,6 +147,8 @@ def run_sandboxed(
         reason = f"signal {sig} (rlimit: cpu/mem/disk)"
         if sig == signal.SIGXCPU:
             reason = f"cpu limit: {limit.cpu_s:.0f}s exceeded"
+        elif sig == signal.SIGXFSZ:
+            reason = f"disk limit: {limit.disk_mb:.0f}MB exceeded"
         elif sig == signal.SIGKILL:
             killed = True
         killed = True

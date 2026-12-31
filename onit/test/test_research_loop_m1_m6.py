@@ -41,6 +41,22 @@ from onit.research.sandbox import SandboxLimit, run_sandboxed
 
 pytestmark = pytest.mark.timeout(120)
 
+# M5/M6 drive a real (tiny) torch model.  torch is a deliberate heavy
+# optional: CI installs [test,web,lint] and does not drag in a >800 MB
+# framework to exercise a smoke-test gate.  These tests skip cleanly when
+# torch is absent -- they fail loudly, not silently, when torch is present
+# and the code is wrong.
+try:  # pragma: no cover - import triage
+    import torch as _torch  # noqa: F401
+
+    _HAS_TORCH = True
+except ImportError:  # pragma: no cover
+    _HAS_TORCH = False
+
+_requires_torch = pytest.mark.skipif(
+    not _HAS_TORCH, reason="torch not installed (heavy optional extra)"
+)
+
 
 def _spec_dict(**over) -> dict:
     d = {
@@ -349,10 +365,19 @@ class TestSandbox:
         assert r["wall_s"] < 4
 
     def test_disk_bomb_blocked_by_fsize(self):
+        # SIGXFSZ ignored so the EFBIG OSError is the outcome (Linux's default
+        # disposition for SIGXFSZ would kill the child with a signal instead
+        # of letting the except clause catch it); writes are chunked to 1 MiB
+        # so the buffer stays under the sandbox's memory cap -- a single 1 GB
+        # allocation dies on RLIMIT_AS (512 MB) before FSIZE even fires.
         bomb = self._bomb(
             "loopE_disk_bomb.py",
+            "import signal\n"
+            "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
             "f = open('big.bin','wb')\n"
-            "try:\n    f.write(b'x' * (1024**3))\n"
+            "try:\n"
+            "    while True:\n"
+            "        f.write(b'x' * (1024 * 1024))\n"
             "except OSError: raise SystemExit(3)\n",
         )
         r = run_sandboxed([sys.executable, str(bomb)], limit=self.LIMIT, cwd=_BOMB_DIR)
@@ -447,6 +472,7 @@ class TestFrozenBench:
 # ===========================================================================
 
 
+@_requires_torch
 class TestDemo:
     def _campaign(self, tmp_path, iters=2):
         spec = _spec(
@@ -517,6 +543,7 @@ class TestDemo:
 # ===========================================================================
 
 
+@_requires_torch
 class TestTtsTinyTask:
     def test_registered(self):
         from onit.research.tasks import get_task
@@ -562,6 +589,7 @@ class TestTtsTinyTask:
         assert 0 < b["score"] < 1
 
 
+@_requires_torch
 class TestCampaignE2E:
     """Full M6 acceptance: the real task through the real controller."""
 
