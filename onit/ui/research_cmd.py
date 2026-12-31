@@ -121,6 +121,48 @@ def _fmt_status(state: dict) -> str:
     return "\n".join(lines)
 
 
+def _progress_line(event: dict) -> str | None:
+    """One text-UI line for a controller progress event, or None to skip.
+
+    Deliberately terse and score-first: while a campaign runs the user is
+    watching a loop, not reading prose -- the same shape as the tool-call /
+    tool-result stream an ordinary task prints.
+    """
+    ev = event.get("event")
+    n = event.get("iteration")
+    if ev == "iteration_begin":
+        change = event.get("change") or ""
+        return f"research: iteration {n} started ({change})"
+    if ev == "iteration_end":
+        parts = [f"research: iteration {n}"]
+        score = event.get("score")
+        status = event.get("status", "ok")
+        if status != "ok":
+            parts.append(f"{status}")
+            reason = event.get("reason")
+            if reason:
+                parts.append(f"({reason})")
+            violated = event.get("violated")
+            if violated:
+                parts.append(f"violates {', '.join(violated)}")
+        elif isinstance(score, (int, float)):
+            parts.append(f"score={score:.4f}")
+        best = event.get("best")
+        if event.get("best_is_new") and best is not None:
+            parts.append(f"new best {best:.4f}")
+        spend = event.get("spend") or {}
+        gpu = spend.get("gpu_hours", 0.0)
+        wall = spend.get("wall_s", 0.0)
+        parts.append(f"[{gpu:.2f} gpu-h, {wall:.0f}s]")
+        return " ".join(parts)
+    if ev == "stop":
+        return (
+            f"research: loop stopped -- {event.get('status')}"
+            + (f" ({event.get('reason')})" if event.get("reason") else "")
+        )
+    return None
+
+
 async def cmd_research(agent, arg: str) -> str:
     """Entry point for the text UI's ``\\research`` command."""
     verb, tokens = _parse(arg)
@@ -219,11 +261,6 @@ async def cmd_research(agent, arg: str) -> str:
     root = flags.get("root") or str(_default_root(str(spec_path)))
     import asyncio
 
-    def _run():
-        from ..research.campaign import run_campaign
-
-        return run_campaign(spec_path, root)
-
     max_wall_s = flags.get("max-wall-s")
     try:
         if max_wall_s is not None:
@@ -232,6 +269,34 @@ async def cmd_research(agent, arg: str) -> str:
             guard = DEFAULT_MAX_WALL_S
     except ValueError:
         return f"\\research run: --max-wall-s must be a number, got '{max_wall_s}'"
+
+    # Live progress (Loop E in the text UI): while the controller iterates on
+    # its worker thread, each iteration is echoed into the session like an
+    # ordinary run event -- the user sees the loop move instead of a silent
+    # block.  The sink hops threads via loop.call_soon_threadsafe, because
+    # run_campaign runs on a worker thread and the UI owns the loop.
+    chat_ui = getattr(agent, "chat_ui", None) if agent is not None else None
+    ui_loop = asyncio.get_running_loop()
+
+    def _sink(event: dict) -> None:
+        if chat_ui is None:
+            return
+        line = _progress_line(event)
+        if line is None:
+            return
+
+        def _show() -> None:
+            try:
+                chat_ui.notice(line, level="info")
+            except Exception:
+                pass
+
+        ui_loop.call_soon_threadsafe(_show)
+
+    def _run():
+        from ..research.campaign import run_campaign
+
+        return run_campaign(spec_path, root, max_wall_s=guard, progress=_sink)
 
     # to_thread keeps the session's event loop \u2014 and typing \u2014 alive while the
     # controller iterates on its own thread.

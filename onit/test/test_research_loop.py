@@ -355,3 +355,72 @@ def argparse_ns(**kw):
     for k, v in kw.items():
         setattr(ns, k, v)
     return ns
+
+
+class TestProgressEvents:
+    """Loop E in the text UI: the controller streams progress while it runs,
+    so the session shows the loop moving instead of blocking silently."""
+
+    def _spec(self, max_iterations: int = 3) -> CampaignSpec:
+        return CampaignSpec.from_dict(
+            {
+                "id": "prog-events",
+                "task": "null",
+                "target": {"metric": "bench", "goal": ">= 0.99"},
+                "constraints": {"runtime": "cpu only"},
+                "budget": {"max_iterations": max_iterations},
+            }
+        )
+
+    def test_controller_streams_iteration_and_stop_events(self, tmp_path):
+        from onit.research.campaign import CampaignController
+
+        events: list[dict] = []
+        ctrl = CampaignController(self._spec(), tmp_path / "prog", progress=events.append)
+        ctrl.run()
+        kinds = [e["event"] for e in events]
+        assert kinds.count("iteration_begin") == 3
+        assert kinds.count("iteration_end") == 3
+        assert kinds[-1] == "stop"
+        ended = [e for e in events if e["event"] == "iteration_end"]
+        assert all(e["campaign"] == "prog-events" for e in events)
+        assert ended[0]["score"] == 0.5  # null bench: seed/(seed+1)
+        assert ended[-1]["status"] == "ok"
+        assert events[-1]["status"] == "stopped"
+
+    def test_no_sink_is_a_no_op(self, tmp_path):
+        from onit.research.campaign import CampaignController
+
+        ctrl = CampaignController(self._spec(), tmp_path / "nosink")
+        result = ctrl.run()
+        assert result["status"] == "stopped"
+
+    def test_raising_sink_never_breaks_the_campaign(self, tmp_path):
+        from onit.research.campaign import CampaignController
+
+        def boom(_event):
+            raise RuntimeError("ui is broken")
+
+        ctrl = CampaignController(self._spec(), tmp_path / "boom", progress=boom)
+        result = ctrl.run()
+        assert result["iteration_counter"] == 3
+
+    def test_progress_line_formats_the_ui_lines(self):
+        from onit.ui.research_cmd import _progress_line
+
+        begin = _progress_line({"event": "iteration_begin", "iteration": 2, "change": "iter-2"})
+        assert begin == "research: iteration 2 started (iter-2)"
+        end = _progress_line(
+            {
+                "event": "iteration_end",
+                "iteration": 2,
+                "score": 0.6667,
+                "status": "ok",
+                "best": 0.6667,
+                "best_is_new": True,
+                "spend": {"gpu_hours": 0.05, "wall_s": 12.0},
+            }
+        )
+        assert "iteration 2" in end and "score=0.6667" in end
+        assert "new best" in end and "12s" in end
+        assert _progress_line({"event": "unknown"}) is None

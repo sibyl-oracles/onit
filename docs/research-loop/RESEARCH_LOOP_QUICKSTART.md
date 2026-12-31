@@ -49,8 +49,15 @@ the artifacts are.
 
 ```
 ⟳research·… ok, start the loop
+ℹ  research: iteration 1 started (iter-1)
+ℹ  research: iteration 1 score=4.21 not better than best 4.25 [0.31 gpu-h, 41m]
 ⟳research·… campaign tts-edge-v1 running · 12 iterations · best 4.35 · on_plateau
 ```
+
+Every loop event — iteration start, score (with new-best flag, spend and
+elapsed time), sandbox kills and constraint violations, and the final stop
+condition — prints to the chat as it happens; the run is never silent
+between start and finish.
 
 **Step 4 — check on it (works while mode is on):**
 
@@ -76,6 +83,28 @@ If you already have a `campaign.yaml` (§3), skip mode entirely:
 
 Same loop, same default root (`~/.onit/research/<campaign-id>/`) — a
 campaign started in chat resumes from the CLI and the other way round.
+
+**You see progress live, not just at the end.** The controller streams an
+event to the chat at every phase of the loop — same print path ordinary
+run events use — so a running campaign is never silent:
+
+```
+ℹ  research: iteration 1 started (iter-1)
+ℹ  research: iteration 1 score=0.5000 new best 0.5000 [0.00 gpu-h, 2s]
+ℹ  research: iteration 2 score=0.6667 new best 0.6667 [0.05 gpu-h, 12s]
+ℹ  research: loop stopped -- target_met (bench=0.9231 >= 0.9)
+```
+
+An iteration that fails instead of scoring shows why:
+
+```
+ℹ  research: iteration 3 sandbox_killed (exceeded 1.0 gpu-h)
+ℹ  research: iteration 4 constraint_violation (violates params < 10M)
+```
+
+The end-of-run summary still prints after. The sink is fire-and-forget: if
+the UI ever fails to print, the campaign itself keeps running.
+
 Without an explicit `--max-wall-s`, the UI applies a 300 s guard so a
 forgotten session can't quietly own the machine: the run checkpoints as
 `paused` and re-running the same command resumes it. The guard is a

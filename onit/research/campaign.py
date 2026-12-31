@@ -42,6 +42,7 @@ class CampaignController:
         bench_fn: Callable[[Path, dict[str, Any]], float] | None = None,
         train_fn: Callable[[Path, dict[str, Any]], float] | None = None,
         critic: Any | None = None,
+        progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.spec = spec
         self.root = Path(root)
@@ -62,6 +63,26 @@ class CampaignController:
         # campaign that is only introspected does not touch the disk.
         self._protocol = None
         self._ledger = None
+        # Progress sink (Loop E in the text UI): called after every state
+        # mutation worth showing while the controller iterates.  Fire and
+        # forget -- a raising sink must never break a campaign, so callers
+        # get an exceptions-swallowing wrapper (see _emit).
+        self._progress = progress
+
+    # -- progress emission --------------------------------------------------
+    def _emit(self, event: str, **fields: Any) -> None:
+        """Push one progress event to the sink, if any, and never raise.
+
+        The campaign must survive a broken UI: the sink is the observer here,
+        not a participant, and a text UI that cannot print is no reason to
+        lose an experiment.
+        """
+        if self._progress is None:
+            return
+        try:
+            self._progress({"event": event, "campaign": self.spec.id, **fields})
+        except Exception:
+            pass
 
     # -- task resolution ----------------------------------------------------
     def _resolve_task(self) -> dict[str, Any] | None:
@@ -217,6 +238,11 @@ class CampaignController:
             while True:
                 self.step()
                 if self.state.data["status"] != "running":
+                    self._emit(
+                        "stop",
+                        status=self.state.data["status"],
+                        reason=self.state.data.get("reason", ""),
+                    )
                     break
                 if deadline and time.monotonic() > deadline:
                     self.state.set_status("paused", "wall clock guard (controller)")
@@ -227,11 +253,17 @@ class CampaignController:
             # it (the plan: hard constraints are never silently relaxed); the
             # iteration and the reason are already journaled.
             if "hard constraint violated" in stop.reason:
+                self._emit("stop", status="hard_constraint_violation", reason=stop.reason)
                 raise
             # Preserve the specific stop status the step() already journaled
             # (plateau, paused); only a bare budget stop becomes "stopped".
             if self.state.data["status"] == "running":
                 self.state.set_status("stopped", stop.reason)
+            self._emit(
+                "stop",
+                status=self.state.data["status"],
+                reason=stop.reason,
+            )
         return self.state.data
 
     def step(self) -> int:
@@ -251,6 +283,7 @@ class CampaignController:
         n = st.begin_iteration(f"iter-{st.data['iteration_counter'] + 1}")
         start = time.monotonic()
         workdir = self.root / "work" / f"iter_{n:04d}"
+        self._emit("iteration_begin", iteration=n, change=st.data["iterations"][-1]["change"])
 
         # M2: the critic proposes the ONE change; the schema is validated and
         # a malformed or metric-relaxing proposal is journaled and retried as
@@ -287,6 +320,13 @@ class CampaignController:
                 cwd=workdir,
             )
             if result["killed"] or result["returncode"] != 0:
+                self._emit(
+                    "iteration_end",
+                    iteration=n,
+                    score=float("nan"),
+                    status="sandbox_killed",
+                    reason=result["reason"],
+                )
                 st.finish_iteration(
                     n,
                     float("nan"),
@@ -317,6 +357,13 @@ class CampaignController:
                 # journaled and the iteration is failed regardless of score.
                 violated = self._constraint_violations(metrics)
                 if violated:
+                    self._emit(
+                        "iteration_end",
+                        iteration=n,
+                        score=score,
+                        status="constraint_violation",
+                        violated=list(violated),
+                    )
                     st.finish_iteration(n, score, status="constraint_violation", metrics=metrics)
                     self._ledger_append(n, score, status="constraint_violation", **metrics)
                     raise StopSignal(f"hard constraint violated: {', '.join(violated)}")
@@ -328,6 +375,16 @@ class CampaignController:
 
         st.finish_iteration(n, score)
         st.add_spend(gpu_hours=gpu, wall_s=wall)
+        best = st.data["best"] or {}
+        self._emit(
+            "iteration_end",
+            iteration=n,
+            score=score,
+            status="ok",
+            best=best.get("score"),
+            best_is_new=best.get("iteration") == n,
+            spend=dict(st.data["spend"]),
+        )
 
         if self.spec.goal.met(score):
             st.set_status(
@@ -386,6 +443,7 @@ def run_campaign(
     root: str | Path | None = None,
     *,
     max_wall_s: float | None = None,
+    progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     from onit.research.spec import CampaignSpec as _Spec
 
@@ -395,7 +453,7 @@ def run_campaign(
     # Persist the resolved spec so `onit research report` can reconstruct the
     # controller from the campaign root alone (plan 6.9).
     (root / "spec.json").write_text(json.dumps(spec.raw, sort_keys=True))
-    controller = CampaignController(spec, root)
+    controller = CampaignController(spec, root, progress=progress)
     result = controller.run(max_wall_s=max_wall_s)
     controller.write_report()
     return result
