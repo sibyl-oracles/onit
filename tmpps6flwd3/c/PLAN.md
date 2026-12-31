@@ -12,8 +12,8 @@
 
 ## Budget
 
-- max_iterations: 103 (used 6)
-- spend: {'gpu_hours': 0.000208, 'usd': 0.0, 'wall_s': 12.948720500964555}
+- max_iterations: 103 (used 7)
+- spend: {'gpu_hours': 0.00025, 'usd': 0.0, 'wall_s': 16.48720208396844}
 - budget extensions granted: 1
 
 ## Current best
