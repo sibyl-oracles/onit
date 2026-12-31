@@ -1,0 +1,228 @@
+"""Campaign spec: campaign.yaml schema + validation.
+
+The user pins the target; onit never relaxes it silently.  Validation rejects
+specs without a numeric ``target.metric``, a parsable ``target.goal`` and at
+least one hard constraint -- those three make the loop well-posed.
+
+Every parse error message names the offending key so a user can fix the file
+without reading this module.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+# Goal strings: ">= 4.3", "<= 1.0", "> 0.5", "< 1.0", "== 0.9"
+_GOAL_RE = re.compile(r"^(>=|<=|>|<|==)\s*(-?\d+(?:\.\d+)?)$")
+
+_OPS = {
+    ">=": lambda a, b: a >= b,
+    "<=": lambda a, b: a <= b,
+    ">": lambda a, b: a > b,
+    "<": lambda a, b: a < b,
+    "==": lambda a, b: a == b,
+}
+
+
+class SpecError(ValueError):
+    """The campaign spec is not well-posed.  Message names the offending key."""
+
+
+@dataclass
+class Goal:
+    op: str
+    value: float
+
+    def met(self, score: float) -> bool:
+        return _OPS[self.op](round(score, 6), self.value)
+
+    @classmethod
+    def from_text(cls, text: str) -> "Goal":
+        return _parse_goal(text)
+
+    def __str__(self) -> str:  # pragma: no cover - debug aid
+        return f"{self.op} {self.value}"
+
+
+@dataclass
+class StopRules:
+    on_target: bool = True
+    plateau_window: int = 5  # consecutive iterations with no improvement
+    regression_patience: int = 3  # consecutive regressions -> pause + report
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "StopRules":
+        data = data or {}
+        plateau = data.get("on_plateau") or {}
+        regression = data.get("on_regression") or {}
+        return cls(
+            on_target=bool(data.get("on_target", True)),
+            plateau_window=int(plateau.get("window", 5)),
+            regression_patience=int(regression.get("patience", 3)),
+        )
+
+
+@dataclass
+class Budget:
+    max_iterations: int = 60
+    wall_clock_s: float | None = None  # seconds
+    max_usd: float | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "Budget":
+        data = data or {}
+        wall = data.get("wall_clock")
+        seconds: float | None = None
+        if wall is not None:
+            seconds = _parse_duration(wall)
+        return cls(
+            max_iterations=int(data.get("max_iterations", 60)),
+            wall_clock_s=seconds,
+            max_usd=data.get("max_usd"),
+        )
+
+
+_DUR_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def _parse_duration(text: Any) -> float:
+    if isinstance(text, (int, float)):
+        return float(text)
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([smhd]?)", str(text).strip())
+    if not m:
+        raise SpecError(f"budget.wall_clock: cannot parse duration {text!r}")
+    value, unit = float(m.group(1)), m.group(2) or "s"
+    return value * _DUR_UNITS[unit]
+
+
+@dataclass
+class CampaignSpec:
+    id: str
+    task: str
+    metric: str
+    goal: Goal
+    constraints: dict[str, str] = field(default_factory=dict)
+    budget: Budget = field(default_factory=Budget)
+    stop: StopRules = field(default_factory=StopRules)
+    base: dict[str, Any] | None = None  # warm start (plan 4.1)
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CampaignSpec":
+        if not isinstance(data, dict):
+            raise SpecError("campaign spec must be a YAML mapping")
+        target = data.get("target") or {}
+        metric = target.get("metric")
+        if not metric or not isinstance(metric, str):
+            raise SpecError("target.metric: missing (must be a metric name)")
+        goal_text = target.get("goal")
+        if goal_text is None:
+            raise SpecError("target.goal: missing (e.g. '>= 4.3')")
+        goal = _parse_goal(goal_text)
+        constraints = data.get("constraints") or {}
+        if not constraints:
+            raise SpecError(
+                "constraints: missing -- at least one hard constraint is "
+                "required to make the loop well-posed"
+            )
+        spec_id = data.get("id")
+        if not spec_id or not isinstance(spec_id, str):
+            raise SpecError("id: missing")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", spec_id):
+            raise SpecError(f"id: {spec_id!r} contains characters unsafe for paths")
+        spec = cls(
+            id=spec_id,
+            task=data.get("task") or "null",
+            metric=metric,
+            goal=goal,
+            constraints={str(k): str(v) for k, v in constraints.items()},
+            budget=Budget.from_dict(data.get("budget")),
+            stop=StopRules.from_dict(data.get("stop")),
+            base=data.get("base"),
+            raw=data,
+        )
+        if spec.budget.max_iterations < 1:
+            raise SpecError("budget.max_iterations: must be >= 1")
+        if spec.stop.plateau_window < 1:
+            raise SpecError("stop.on_plateau.window: must be >= 1")
+        if spec.stop.regression_patience < 1:
+            raise SpecError("stop.on_regression.patience: must be >= 1")
+        return spec
+
+    @classmethod
+    def load(cls, path: str | Path) -> "CampaignSpec":
+        path = Path(path)
+        if not path.exists():
+            raise SpecError(f"campaign file not found: {path}")
+        try:
+            data = yaml.safe_load(path.read_text())
+        except yaml.YAMLError as exc:
+            raise SpecError(f"campaign file is not valid YAML: {exc}") from exc
+        return cls.from_dict(data)
+
+
+def _parse_goal(text: Any) -> Goal:
+    m = _GOAL_RE.fullmatch(str(text).strip())
+    if not m:
+        raise SpecError(
+            f"target.goal: {text!r} is not a numeric goal like '>= 4.3'"
+        )
+    return Goal(op=m.group(1), value=float(m.group(2)))
+
+
+def validate_hypothesis(hypothesis: dict[str, Any], spec: CampaignSpec) -> None:
+    """Critic output schema + anti-gaming guard (plan 6.2, invariant 5).
+
+    The critic must output a fixed schema and is explicitly forbidden from
+    proposing to relax constraints, redefine the metric, or move the goal.
+    """
+    required = {
+        "change",
+        "rationale",
+        "expected_gain",
+        "cost",
+        "risk_of_regression",
+        "how_to_measure",
+    }
+    missing = required - set(hypothesis)
+    if missing:
+        raise SpecError(f"hypothesis schema: missing keys {sorted(missing)}")
+    if not isinstance(hypothesis["expected_gain"], (int, float)):
+        raise SpecError("hypothesis.expected_gain: must be numeric")
+    for key in ("change", "rationale", "how_to_measure"):
+        if not str(hypothesis[key]).strip():
+            raise SpecError(f"hypothesis.{key}: must be non-empty")
+
+    text = " ".join(
+        str(hypothesis[k]) for k in ("change", "rationale", "how_to_measure")
+    ).lower()
+    forbidden_phrases = (
+        "relax the constraint",
+        "relax constraints",
+        "relax the spec",
+        "redefine the metric",
+        "change the metric",
+        "replace the metric",
+        "raise the goal",
+        "lower the goal",
+        "loosen the constraint",
+        "drop the constraint",
+        "remove the constraint",
+        "skip the benchmark",
+    )
+    for phrase in forbidden_phrases:
+        if phrase in text:
+            raise SpecError(
+                "hypothesis proposes to relax constraints or redefine the "
+                f"metric ({phrase!r}) -- rejected by invariant 5"
+            )
+    if spec.metric in text and ("drop" in text or "ignore" in text):
+        raise SpecError(
+            f"hypothesis proposes dropping/ignoring the primary metric "
+            f"{spec.metric!r} -- rejected by invariant 5"
+        )

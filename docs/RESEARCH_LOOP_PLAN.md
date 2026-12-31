@@ -276,7 +276,7 @@ plumbing before burning GPU-hours.
 
 | M | Deliverable | Test that proves it |
 |---|-------------|---------------------|
-| M0 | `spec.py` + `state.py` + `campaign.py` skeleton with a `null` task (echo model: train = copy a file, bench = compare hashes) | end-to-end fake campaign runs to completion in <60s, resumable after kill -9 |
+| M0 ✅ | `spec.py` + `state.py` + `campaign.py` skeleton with a `null` task (train = hash artifact, bench = seed-derived score), `onit research run/status` CLI | `onit/test/test_research_loop.py` (37 tests): end-to-end fake campaign runs to completion in <60s, resumable after kill, budget ceilings kill + journal, plateau and regression stop, critic schema rejects metric-relaxation |
 | M1 | SOTA scout + scored table for one task (TTS) | `sota_tts.yaml` passes citation-check test (every number has a source) |
 | M2 | Design agent + critic schema | critic output validates against schema; rejects metric-relaxation attempts (adversarial test) |
 | M3 | Dataset + train runner with sandbox | fake-model budget exceed → killed + journaled |

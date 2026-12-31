@@ -1,0 +1,125 @@
+"""Campaign state: crash-safe, journal-backed (plan 6.4).
+
+``state.json`` is rewritten atomically (tmp + os.replace) after every mutation,
+and every iteration is appended to ``journal.jsonl``.  A kill -9 at any point
+leaves the previous consistent state and the full history on disk; the
+controller resumes from ``state.json`` and re-derives stop conditions from the
+journal.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(data, fh, indent=2, sort_keys=True)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as fh:
+        fh.write(json.dumps(record, sort_keys=True) + "\n")
+
+
+class CampaignState:
+    """Controller state: iterations, results, budget spend, phase."""
+
+    def __init__(self, root: Path, spec_id: str) -> None:
+        self.root = Path(root)
+        self.state_path = self.root / "state.json"
+        self.journal_path = self.root / "journal.jsonl"
+        self.data: dict[str, Any] = {
+            "spec_id": spec_id,
+            "phase": "iterate",
+            "iterations": [],  # [{n, change, score, metrics, status, ts}]
+            "spend": {"gpu_hours": 0.0, "usd": 0.0, "wall_s": 0.0},
+            "iteration_counter": 0,
+            "best": None,  # {score, iteration}
+            "status": "running",  # running | target_met | plateau | paused | stopped
+        }
+        self._load()
+
+    # -- persistence ------------------------------------------------------
+    def _load(self) -> None:
+        if self.state_path.exists():
+            self.data = json.loads(self.state_path.read_text())
+
+    def save(self) -> None:
+        _atomic_write_json(self.state_path, self.data)
+
+    def journal(self, event: str, **fields: Any) -> None:
+        record = {"ts": time.time(), "event": event, **fields}
+        _append_jsonl(self.journal_path, record)
+
+    # -- mutations (each save()s; cheap at campaign scale) ----------------
+    def begin_iteration(self, change: str) -> int:
+        self.data["iteration_counter"] += 1
+        n = self.data["iteration_counter"]
+        self.data["iterations"].append(
+            {"n": n, "change": change, "status": "running", "ts": time.time()}
+        )
+        self.save()
+        self.journal("iteration_begin", n=n, change=change)
+        return n
+
+    def finish_iteration(
+        self,
+        n: int,
+        score: float,
+        status: str = "ok",
+        metrics: dict[str, Any] | None = None,
+    ) -> None:
+        entry = self.data["iterations"][-1]
+        assert entry["n"] == n
+        entry.update(
+            {"score": score, "status": status, "metrics": metrics or {}}
+        )
+        best = self.data["best"]
+        if best is None or score > best["score"]:
+            self.data["best"] = {"score": score, "iteration": n}
+        self.save()
+        self.journal("iteration_end", n=n, score=score, status=status)
+
+    def add_spend(self, gpu_hours: float = 0.0, usd: float = 0.0, wall_s: float = 0.0) -> None:
+        spend = self.data["spend"]
+        spend["gpu_hours"] += gpu_hours
+        spend["usd"] += usd
+        spend["wall_s"] += wall_s
+        self.save()
+
+    def set_phase(self, phase: str) -> None:
+        self.data["phase"] = phase
+        self.save()
+        self.journal("phase", phase=phase)
+
+    def set_status(self, status: str, reason: str = "") -> None:
+        self.data["status"] = status
+        self.save()
+        self.journal("status", status=status, reason=reason)
+
+    # -- reads -------------------------------------------------------------
+    @property
+    def scores(self) -> list[float]:
+        return [
+            it["score"]
+            for it in self.data["iterations"]
+            if it.get("status") == "ok" and isinstance(it.get("score"), (int, float))
+        ]
+
+    def recent_scores(self, window: int) -> list[float]:
+        return self.scores[-window:]

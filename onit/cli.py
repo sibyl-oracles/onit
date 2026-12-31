@@ -1344,6 +1344,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "it passed.",
     )
 
+    # research (Loop E): autonomous research campaign controller
+    from onit.research.cli import register as register_research
+    register_research(subparsers)
+
     # doctor: run the live self-check battery from the shell, no session needed
     doctor_parser = subparsers.add_parser(
         "doctor", help="Run the live self-check battery (same as \\doctor in the text UI)."
@@ -2819,6 +2823,13 @@ def main():
         if code:
             sys.exit(code)
         return
+
+    # research: autonomous research campaign (docs/RESEARCH_LOOP_PLAN.md).
+    # Opt-in subcommand, never part of the default chat path.
+    if args.command == "research":
+        from .research import cli as research_cli
+
+        sys.exit(research_cli.execute(args))
 
     # resume subcommand: translate to --resume flag and continue normal startup
     if args.command == "resume":
