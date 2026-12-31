@@ -66,11 +66,29 @@ class TestForceBinarySkip:
             assert scan_guard.force_binary_skip(cmd) == cmd
 
     def test_existing_binary_policy_is_not_doubled(self):
-        """-I present, no caller scope: the scope is added, -I is not doubled."""
-        out = scan_guard.force_binary_skip("grep -I -rn x .")
-        toks = out.split()
-        assert toks.count("-I") == 1
-        assert toks.count("--include=*.py") == 1
+        """-I already present: the command is left exactly as written."""
+        cmd = "grep -I -rn x ."
+        assert scan_guard.force_binary_skip(cmd) == cmd
+
+    def test_no_default_include_list_is_added(self):
+        """The shallow policy: -I only, no --include allowlist is appended."""
+        out = scan_guard.force_binary_skip("grep -rln drift1104 /raid/data")
+        assert "--include=" not in out
+        assert out == "grep -I -rln drift1104 /raid/data"
+
+    def test_star_include_does_not_stand_the_guard_down(self):
+        """--include='*' is not a scope; -I still applies."""
+        for quoted in ("--include='*'", '--include="*"', "--include=*"):
+            out = scan_guard.force_binary_skip(f"grep -rn {quoted} foo .")
+            toks = _tokens_after(out, "grep")
+            assert "-I" in toks, quoted
+
+    def test_real_include_list_still_respected_shape(self):
+        """A real include list does not stop -I from being added."""
+        out = scan_guard.force_binary_skip("grep -rn --include=*.py foo .")
+        toks = _tokens_after(out, "grep")
+        assert "-I" in toks
+        assert "--include=*.py" in toks
 
     def test_xargs_grep_is_rewritten(self):
         out = scan_guard.force_binary_skip('find . -name "*.py" | xargs grep -rn foo')

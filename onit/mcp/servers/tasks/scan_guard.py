@@ -29,20 +29,31 @@ Deliberate limits:
   * Only *recursive* scans are rewritten. ``grep pattern file.txt`` is
     already bounded by the caller's own argument, and rewriting it would
     surprise someone who typed the command on purpose.
-  * An explicit ``-a`` / ``--text`` / ``--binary-files=text`` is left alone:
+    * An explicit ``-a`` / ``--text`` / ``--binary-files=text`` is left alone:
     a caller who asked for binary content gets binary content. The guard is
     a default, not a cage.
   * A command that is not recognisably grep/rg is returned unchanged. This
     is a rewrite of a known shape, not a shell parser -- the allowlist
     parser in ``command_policy`` is the thing that decides whether a command
     runs at all.
+  * No default include list is forced onto the model's command. A previous
+    revision appended ~90 ``--include=*.ext`` flags to every recursive
+    grep; it was removed. An allowlist inside the model's own command is
+    bypassed by a single ``--include='*'* token, silently hides matches in
+    files whose extension is not allowlisted (teaching the agent to route
+    around the guard), and bloats every echoed command. ``-I`` is the half
+    of the policy that is invisible to the agent and needs no bypass; the
+    text-allowlist scope belongs to the structured ``search_directory``
+    tool, where it is documented and controllable (``text_scope``).
 """
 
 import re
 import shlex
 from typing import Optional
 
-from onit.mcp.servers.tasks.text_scope import scope_recursive_grep
+from onit.mcp.servers.tasks.text_scope import (  # noqa: F401  (re-exported)
+    scope_recursive_grep,
+)
 
 # grep flags that mean "I want binary content". If any is present the guard
 # stands down: the caller has already made the decision explicitly.
@@ -51,6 +62,9 @@ _GREP_TEXT_FLAGS = frozenset({"-a", "--text", "--binary-files=text"})
 _GREP_BINARY_POLICY_FLAGS = frozenset(
     {"-I", "--binary-files=without-match", "--binary-files=binary"}
 )
+# grep flags that scope the file set. A caller who passed one has decided
+# which files to read -- but a scope of "*" ("everything") is not a decision,
+# it is an unscoped scan wearing a scope flag, and -I still applies.
 # grep flags that make a scan recursive.
 _GREP_RECURSIVE_FLAGS = frozenset({"-r", "-R", "--recursive", "--dereference-recursive"})
 # Short-flag bundles that contain a recursive flag, e.g. -rln, -Rn, -n-IEHr.
@@ -150,6 +164,10 @@ def _rewrite_grep(args: list) -> Optional[list]:
     the shape the search_directory pipeline builds) counts as present --
     otherwise re-running the guard over an already-guarded command would
     produce ``-nIIEH``.
+
+    An ``--include='*'`` scope (also ``--exclude=''`` shapes) does not stand
+    the guard down: a scope that selects everything is not a scope, and the
+    binary policy still applies. A real include list does.
     """
     if not _is_recursive_grep(args[1:]):
         return None
@@ -157,7 +175,35 @@ def _rewrite_grep(args: list) -> Optional[list]:
         return None
     if any(_bundle_has_flag(a, "I") for a in args[1:]):
         return None
+    if not _has_real_scope(args[1:]):
+        return [args[0], "-I"] + args[1:]
     return [args[0], "-I"] + args[1:]
+
+
+_SCOPE_FLAGS = frozenset({"--include", "--exclude", "--exclude-dir", "--exclude-from"})
+# A scope token that names everything: --include='*', --include=*, and the
+# empty-exclusion shapes. Grep receives these with the glob intact, so both
+# quoted and unquoted spellings are checked.
+_ALL_SCOPE_VALUES = frozenset({"*", '"*"', "'*'", "''", '""'})
+
+
+def _has_real_scope(args: list) -> bool:
+    """True when the argv carries a scope flag that selects a subset.
+
+    ``--include='*'`` (or an empty ``--exclude=``) is not a subset: the model
+    wrote it to defeat a default include list. Under the shallow policy there
+    is no include list to defeat, so such a token is simply ignored and -I
+    still applies.
+    """
+    for arg in args:
+        if arg in _SCOPE_FLAGS:
+            # Bare flag: the value is the next token.
+            return True
+        if any(arg.startswith(f + "=") for f in _SCOPE_FLAGS):
+            key, _, value = arg.partition("=")
+            if value.strip("'\"") not in _ALL_SCOPE_VALUES and value != "":
+                return True
+    return False
 
 
 def _bundle_has_flag(token: str, flag: str) -> bool:
@@ -199,13 +245,15 @@ def force_binary_skip(command: str) -> str:
             continue
         exe = rest[0].rsplit("/", 1)[-1]
         if exe in {"grep", "egrep", "fgrep"}:
+            # Binary policy only. No default include list is forced onto the
+            # model's own command: an allowlist there is bypassed with a
+            # single --include='*' token, silently hides matches in files
+            # whose extension is not allowlisted (teaching the agent to
+            # route around the guard), and bloats every echoed command with
+            # ~90 flags. -I is the half that is invisible and needs no
+            # bypass; the text-allowlist scope lives in the structured
+            # search_directory pipeline (text_scope).
             new_rest = _rewrite_grep(rest)
-            # Scope after the binary policy: -I decides what grep does with a
-            # binary it opens, the include set decides it never opens one.
-            # Both are no-ops when the caller already chose.
-            scoped = scope_recursive_grep(new_rest or rest)
-            if scoped is not None:
-                new_rest = scoped
         elif exe in {"rg", "ripgrep"}:
             new_rest = _rewrite_rg(rest)
         else:

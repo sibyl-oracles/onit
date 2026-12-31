@@ -204,9 +204,9 @@ Args:
 Returns JSON: {stdout, stderr, returncode, cwd, command, status}
 
 A recursive grep (grep -r / -R) is rewritten before it runs: binary files are
-skipped (-I), the file set defaults to text extensions unless you pass your
-own --include, and the read rate is capped. The echoed `command` shows the
-rewrite. Use the grep tool instead when you want structured results.
+skipped (-I) and the read rate is capped. No file-type filter is added -- if
+you want one, pass your own --include. The echoed `command` shows the rewrite.
+Use the grep tool instead when you want structured results.
 
 For work that may run past 300 seconds — installs, builds, test suites — use
 the serve tool instead: it runs detached with no time limit and lets you poll

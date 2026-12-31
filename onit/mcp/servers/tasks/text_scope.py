@@ -162,7 +162,10 @@ TEXT_BASENAMES = (
 
 # grep flags that already scope the file set. If any is present the caller
 # has made a decision about which files to read and the default stands down.
+# A scope of "*" ("everything") is not a decision -- it is the model
+# defeating the default -- so it does not count.
 _SCOPE_FLAGS = frozenset({"--include", "--exclude", "--exclude-dir", "--exclude-from"})
+_ALL_SCOPE_VALUES = frozenset({"*", "''", '""'})
 
 # Flags that mean "I want binary content" -- same set scan_guard uses.
 _TEXT_FLAGS = frozenset({"-a", "--text", "--binary-files=text"})
@@ -192,11 +195,14 @@ def describe_scope() -> str:
 
 
 def _has_scope_flag(args: list) -> bool:
+    """A scope flag naming a *subset* of files; ``--include='*'`` is not one."""
     for arg in args:
         if arg in _SCOPE_FLAGS:
             return True
         if any(arg.startswith(f + "=") for f in _SCOPE_FLAGS):
-            return True
+            key, _, value = arg.partition("=")
+            if value.strip("'\"") not in _ALL_SCOPE_VALUES and value != "":
+                return True
     return False
 
 
@@ -214,8 +220,14 @@ def scope_recursive_grep(args: list) -> Optional[list]:
     """Add the default ``--include`` set to a recursive grep argv.
 
     ``args`` starts with the executable. Returns ``None`` when no rewrite is
-    needed: not recursive, already scoped by the caller, or explicitly asked
-    for binary content.
+    needed: not recursive, already scoped by the caller (a scope flag naming
+    a subset -- ``--include='*'`` is not one), or explicitly asked for binary
+    content.
+
+    This scope is NOT applied to the model's own ``bash`` commands -- that
+    rewrite was removed (see scan_guard). It lives only in the structured
+    ``search_directory`` pipeline, where the file set is the tool's own
+    documented behaviour.
     """
     if not args or not _is_recursive(args[1:]):
         return None

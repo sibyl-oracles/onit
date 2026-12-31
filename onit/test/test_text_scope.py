@@ -82,31 +82,38 @@ def test_empty_args():
 # ── through the bash-tool rewrite ───────────────────────────────────────────
 
 
-def test_force_binary_skip_adds_scope_and_binary_skip():
+def test_force_binary_skip_adds_binary_skip_only():
+    """Shallow policy: the bash rewrite adds -I, never an include list.
+
+    The default scope was once appended here (~90 --include flags); it was
+    removed -- an allowlist inside the model's own command is bypassed by a
+    single --include='*' and silently hides non-allowlisted text files. The
+    scope lives in the search_directory pipeline (test at the bottom).
+    """
     out = force_binary_skip("grep -rln 'armab_init' /home /storage/tap")
-    toks = out.split()
-    # Assert on tokens, not substrings: the rewrite is ~1.5k chars of
-    # --include flags, and substring counting is both brittle and, for a
-    # prefix like "--include=*.py" that also prefixes "--include=*.pyi",
-    # misleading.
-    assert toks[0] == "grep"
-    assert toks.count("--include=*.py") == 1
-    assert "-I" in toks
-    assert toks[-4:] == ["-rln", "armab_init", "/home", "/storage/tap"]
+    # 'armab_init' carries no shell metacharacters, so the re-join drops its
+    # quotes -- same command, readable transcript.
+    assert out == "grep -I -rln armab_init /home /storage/tap"
 
 
-def test_force_binary_skip_respects_caller_scope():
+def test_force_binary_skip_respects_caller_binary_policy():
     cmd = "grep -rIl 'armab_init' /a /b --include='*.py' --include='*.sh'"
     out = force_binary_skip(cmd)
-    # -I already present, caller scope present: nothing to add.
+    # -I already present: nothing to add, whatever the scope.
     assert out == cmd
+
+
+def test_force_binary_skip_star_include_is_not_a_scope():
+    """--include='*' does not stand any guard down; -I still applies."""
+    for quoted in ("--include='*'", '--include="*"', "--include=*"):
+        out = force_binary_skip(f"grep -rn {quoted} foo .")
+        assert "-I" in out.split(), quoted
 
 
 def test_force_binary_skip_idempotent():
     once = force_binary_skip("grep -rln x /home")
     twice = force_binary_skip(once)
     assert once == twice
-    assert twice.split().count("--include=*.py") == 1
 
 
 def test_force_binary_skip_leaves_non_grep_alone():
@@ -114,9 +121,10 @@ def test_force_binary_skip_leaves_non_grep_alone():
     assert force_binary_skip(cmd) == cmd
 
 
-def test_force_binary_skip_scopes_xargs_grep():
+def test_force_binary_skip_rewrites_xargs_grep():
     out = force_binary_skip("find . -type f | xargs grep -rn x")
-    assert "--include=*.py" in out
+    assert "-I" in out.split()
+    assert "--include=" not in out
 
 
 # ── end to end: the scope actually excludes binaries ────────────────────────
