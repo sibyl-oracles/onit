@@ -12,8 +12,8 @@
 
 ## Budget
 
-- max_iterations: 103 (used 15)
-- spend: {'gpu_hours': 0.000885, 'usd': 0.0, 'wall_s': 38.380879668999114}
+- max_iterations: 103 (used 16)
+- spend: {'gpu_hours': 0.000938, 'usd': 0.0, 'wall_s': 39.07491358599509}
 - budget extensions granted: 1
 
 ## Current best
@@ -38,6 +38,7 @@ Each hypothesis the loop tried and its measured outcome.
 | 12 | quantize_bits | Add 8-bit weight quantization and weight-sharing (codebook) to squeeze the model under the 1e-6M param cap while preserving the ~0.80 quality plateau | 0.794124 | constraint_violation |
 | 13 | epochs | iteration 14: longer training (8 -> 16) (epochs) | 0.80042 | constraint_violation |
 | 14 | hidden | First run that actually satisfies the params cap (<1e-6M ≈ 1000 params): tiny 2-layer MLP, hidden=28, longer training and 8-bit quantization to maximize quality under the hard cap | 0.793868 | constraint_violation |
+| 15 | epochs | iteration 16: more training epochs (3 -> 8) (epochs) | 0.800019 | constraint_violation |
 
 ## Budget decisions
 
