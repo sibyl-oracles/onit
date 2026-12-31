@@ -1,0 +1,27 @@
+# Loop E smoke campaign: the null task.  Deterministic, torch-free,
+# reaches its target in seconds.  Use this to verify the loop, resume,
+# journaling and CLI end-to-end before running a real campaign.
+id: null-smoke
+task: null
+
+target:
+  metric: bench
+  goal: ">= 0.9"           # bench = seed/(seed+1): asymptotic, so pick < 1.0
+
+constraints:
+  runtime: "cpu only"
+  duration: "< 60s end to end"
+
+budget:
+  max_iterations: 12       # bench = n/(n+1): needs n>=9 to cross 0.9
+  wall_clock: 10m
+
+stop:
+  on_target: true
+  on_plateau: { window: 3 }
+  on_regression: { patience: 2 }
+
+notes: |
+  Null task: train() writes a deterministic artifact, bench() returns
+  seed/(seed+1).  Not a model, not a benchmark -- a fixture that proves
+  the controller, budget, resume and journal machinery (plan §M0).
