@@ -46,6 +46,21 @@ class Hypothesis:
         }
 
 
+
+def _canon_value(v: Any) -> Any:
+    """Hashable canonical form of a journaled param value (M22).
+
+    Scalars pass through; lists/dicts become their JSON text so a proposal
+    like {"hidden": [64, 96]} can be deduped instead of crashing the loop
+    with TypeError: unhashable type.
+    """
+    try:
+        hash(v)
+        return v
+    except TypeError:
+        return json.dumps(v, sort_keys=True, default=str)
+
+
 REQUIRED_KEYS = ("change", "variable", "expected_gain", "rationale", "how_to_measure")
 
 
@@ -80,13 +95,21 @@ def parse_hypothesis(raw: dict[str, Any], spec: CampaignSpec) -> Hypothesis:
         },
         spec,
     )
+    params = raw.get("params") or {}
+    if not isinstance(params, dict):
+        raise SpecError("hypothesis.params: must be a mapping")
+    for k, v in params.items():
+        if isinstance(v, (list, dict)):
+            raise SpecError(
+                f"hypothesis.params.{k}: must be a scalar (got {type(v).__name__})"
+            )
     return Hypothesis(
         change=str(raw["change"]),
         variable=str(raw["variable"]),
         expected_gain=gain,
         rationale=str(raw["rationale"]),
         how_to_measure=str(raw["how_to_measure"]),
-        params=raw.get("params") or {},
+        params=params,
     )
 
 
@@ -155,9 +178,19 @@ class NullCritic:
             if not isinstance(params, dict):
                 params = {}
             canon = tuple(
-                sorted((k, v) for k, v in params.items() if k not in ("violated", "variable"))
+                sorted(
+                    (k, _canon_value(v))
+                    for k, v in params.items()
+                    if k not in ("violated", "variable")
+                )
             )
-            tried.add((str(variable), canon))
+            try:
+                tried.add((str(variable), canon))
+            except TypeError:
+                # A journaled param that is not JSON-serializable must not
+                # poison the loop (M22): skip it, the dedup stays effective
+                # for every scalar sibling.
+                continue
         return tried
 
     def _pick(self, candidates, tried, fallback_index: int):
