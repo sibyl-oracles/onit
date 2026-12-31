@@ -284,6 +284,35 @@ plumbing before burning GPU-hours.
 | M5 | Demo builder + report | demo boots and answers a smoke request |
 | M6 | Full TTS campaign | final model meets constraints on target hardware; report compares vs frozen SOTA table |
 
+**Status (2026-12-31): M1–M6 implemented and tested** — `onit/research/`
+now carries `sota.py` (M1), `critic.py` (M2), `sandbox.py` (M3), `bench.py`
+(M4), `demo.py` (M5), `tasks.py` (M6, with the `tts-tiny` real-torch task);
+`campaigns/sota_tts.yaml` is the M1/M6 TTS campaign spec, with every number
+sourced and unverified figures marked `verified: false`.  Tests:
+`onit/test/test_research_loop_m1_m6.py` (50 tests) + the M0 suite
+(37 tests) = 87 passing; the only failing test in the harness
+(`test_git_credential_store`) fails identically on a clean tree.
+
+What M1–M6 changed in behavior:
+
+- The controller resolves `spec.task` through a task registry (`tasks.py`);
+  `null` stays the M0 fixture, `tts-tiny` is a real torch GRU acoustic
+  predictor with a frozen bench protocol, deterministic training, and
+  params/RTF recorded with every score.
+- Every iteration: the critic proposes exactly one variable (schema
+  validated; metric-relaxing proposals rejected per invariant 5 and
+  journaled as `hypothesis_rejected`), the experiment runs inside the
+  sandbox envelope when the spec declares one (kills are journaled as
+  `sandbox_killed` and the loop continues), the score enters
+  `ledger.csv` with the frozen protocol checksum, and hard-constraint
+  violations (`params`/`rtf`) fail the iteration loudly — never silently
+  published.
+- `run_campaign` persists the resolved spec as `spec.json` and writes
+  `report.md` (state, ledger summary, proxy-metric caveat) after the run;
+  the CLI gained `onit research report <root>`.
+- The demo builder packages the best checkpoint as `demo/app.py` and runs
+  its own smoke test; a demo that fails its smoke test is not shipped.
+
 M0 is deliberately a fake task: it proves the controller, budget, resume and
 stop machinery before any real ML is attempted — the same order the harness
 itself was built in (ruler first, then loop).

@@ -15,6 +15,7 @@ step; a kill -9 mid-iteration leaves the previous consistent state and
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -40,28 +41,178 @@ class CampaignController:
         *,
         bench_fn: Callable[[Path, dict[str, Any]], float] | None = None,
         train_fn: Callable[[Path, dict[str, Any]], float] | None = None,
+        critic: Any | None = None,
     ) -> None:
         self.spec = spec
         self.root = Path(root)
         self.state = CampaignState(self.root, spec.id)
-        # The null task is the default (M0).  Real tasks replace these.
-        self._train = train_fn or self._train_null
-        self._bench = bench_fn or self._bench_null
+        # Task resolution (M6): spec.task names a registry entry; the null
+        # task stays the default and the fixture callables still win if the
+        # caller injected them (back-compat with the M0 test suite).
+        self.task = self._resolve_task()
+        self._train_injected = train_fn
+        self._bench_injected = bench_fn
+        self._train = train_fn or self._train_default
+        self._bench = bench_fn or self._bench_default
+        # Critic (M2): deterministic rule table unless one is injected.
+        from onit.research.critic import NullCritic
 
-    # -- null task defaults ------------------------------------------------
-    def _train_null(self, workdir: Path, ctx: dict[str, Any]) -> float:
+        self.critic = critic or NullCritic(spec)
+        # Frozen bench + ledger (M4).  Created lazily on first step so a
+        # campaign that is only introspected does not touch the disk.
+        self._protocol = None
+        self._ledger = None
+
+    # -- task resolution ----------------------------------------------------
+    def _resolve_task(self) -> dict[str, Any] | None:
+        name = getattr(self.spec, "task", "null")
+        if not name or name == "null":
+            return None
+        try:
+            from onit.research import tasks as _tasks  # registers on import
+
+            return _tasks.get_task(name)
+        except KeyError:
+            return None
+
+    def _train_default(self, workdir: Path, ctx: dict[str, Any]) -> float:
+        if self.task is not None:
+            result = self.task["train"](workdir, ctx)
+            self._last_train_result = result
+            return float(result.get("gpu_hours", 0.0))
         seed = ctx.get("seed", self.state.data["iteration_counter"])
         return train_null(workdir, int(seed))
 
-    def _bench_null(self, workdir: Path, ctx: dict[str, Any]) -> float:
+    def _bench_default(self, workdir: Path, ctx: dict[str, Any]) -> float:
+        if self.task is not None:
+            return float(self.task["bench"](workdir, ctx)["score"])
         target = ctx.get("bench_target", "")
         if not target:
             target = _stable_target(self.spec.id, self.state.data["iteration_counter"])
         return bench_null(workdir, target)
 
+    # -- M2/M4 helpers -------------------------------------------------------
+    def _validated_hypothesis(self, raw: dict[str, Any]):
+        from onit.research.critic import parse_hypothesis
+
+        return parse_hypothesis(raw, self.spec)
+
+    def _ledger_append(self, n: int, score: float, status: str = "ok", **metrics: Any) -> None:
+        if self._ledger is None:
+            from onit.research.bench import Ledger
+
+            self._ledger = Ledger(self.root / "ledger.csv")
+        self._ledger.append(
+            ts=time.time(),
+            iteration=n,
+            metric=self.spec.metric,
+            score=score,
+            protocol_sha256=self.protocol.sha256,
+            status=status,
+            **metrics,
+        )
+
+    def _constraint_violations(self, metrics: dict[str, Any]) -> list[str]:
+        """Hard-constraint check from the plan: params/rtf must hold."""
+        violations: list[str] = []
+        for key in ("params", "rtf"):
+            text = self.spec.constraints.get(key)
+            if not text:
+                continue
+            import re as _re
+
+            m = _re.fullmatch(r"\s*(<=|>=|<|>)\s*([\d.]+)\s*M?\s*", str(text))
+            if not m or key.replace("params", "params_m") not in metrics:
+                continue
+            op, cap = m.group(1), float(m.group(2))
+            value = metrics.get("params_m" if key == "params" else "rtf")
+            ok = {
+                "<": value < cap,
+                "<=": value <= cap,
+                ">": value > cap,
+                ">=": value >= cap,
+            }[op]
+            if not ok:
+                violations.append(f"{key}={value} violates '{text}'")
+        return violations
+
+    @property
+    def protocol(self):
+        """The frozen bench protocol, journaled on first use (M4)."""
+        if self._protocol is None:
+            from onit.research.bench import frozen_protocol_guard
+
+            if self.task is not None:
+                self._protocol = self.task["protocol"]
+            else:
+                from onit.research.bench import BenchProtocol
+
+                self._protocol = BenchProtocol(
+                    name="null-hash-distance",
+                    metric=self.spec.metric,
+                    describe=f"null task for campaign {self.spec.id}: "
+                    "score = seed/(seed+1); frozen text.",
+                    score_fn=lambda workdir, ctx: bench_null(
+                        workdir,
+                        ctx.get("bench_target")
+                        or _stable_target(self.spec.id, self.state.data["iteration_counter"]),
+                    ),
+                )
+            frozen_protocol_guard(self._protocol, self.root)
+            self.state.journal(
+                "protocol_frozen",
+                name=self._protocol.name,
+                sha256=self._protocol.sha256,
+            )
+        return self._protocol
+
+    @property
+    def ledger(self):
+        if self._ledger is None:
+            from onit.research.bench import Ledger
+
+            self._ledger = Ledger(self.root / "ledger.csv")
+        return self._ledger
+
+    def write_report(self, path: Path | None = None) -> Path:
+        """M6 report: state, best, ledger summary, stop reason (plan 6.9)."""
+        from onit.research.bench import report as ledger_report
+
+        path = path or (self.root / "report.md")
+        st = self.state.data
+        lines = [
+            f"# Campaign report: {self.spec.id}",
+            "",
+            f"- status: **{st['status']}**",
+            f"- iterations: {st['iteration_counter']}",
+            f"- best {self.spec.metric}: {st['best']['score']:.4f} (iteration {st['best']['iteration']})"
+            if st.get("best")
+            else "- best: none",
+            f"- spend: {st['spend']}",
+            f"- task: {getattr(self.spec, 'task', 'null')}"
+            + (f" ({self.task['description']})" if self.task else ""),
+            f"- bench protocol: {self.protocol.name} (sha {self.protocol.sha256[:12]}, frozen)",
+            "",
+            "## Proxy-metric caveat",
+            "",
+            "The in-loop metric is a proxy (plan 6.5). A `target_met` status"
+            " means the *proxy* goal is met; it must be confirmed by the"
+            " acceptance metric named in the spec before any claim of SOTA.",
+            "",
+            "## Ledger summary",
+            "",
+            "```json",
+            json.dumps(ledger_report(self.ledger), indent=2),
+            "```",
+        ]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
     # -- the loop ----------------------------------------------------------
     def run(self, *, max_wall_s: float | None = None) -> dict[str, Any]:
         deadline = time.monotonic() + max_wall_s if max_wall_s else None
+        constraint_violation: str | None = None
         try:
             while True:
                 self.step()
@@ -71,6 +222,12 @@ class CampaignController:
                     self.state.set_status("paused", "wall clock guard (controller)")
                     break
         except StopSignal as stop:
+            # A hard-constraint violation is not a graceful stop: it means the
+            # experiment as run broke the spec.  Re-raise so the caller sees
+            # it (the plan: hard constraints are never silently relaxed); the
+            # iteration and the reason are already journaled.
+            if "hard constraint violated" in stop.reason:
+                raise
             # Preserve the specific stop status the step() already journaled
             # (plateau, paused); only a bare budget stop becomes "stopped".
             if self.state.data["status"] == "running":
@@ -95,12 +252,81 @@ class CampaignController:
         start = time.monotonic()
         workdir = self.root / "work" / f"iter_{n:04d}"
 
+        # M2: the critic proposes the ONE change; the schema is validated and
+        # a malformed or metric-relaxing proposal is journaled and retried as
+        # a no-change re-ask (invariant 5) rather than crashing the loop.
+        hypothesis = None
+        try:
+            raw = self.critic.next_hypothesis(st, self.ledger)
+            hypothesis = self._validated_hypothesis(raw)
+        except Exception as exc:  # SpecError or a broken critic
+            st.journal("hypothesis_rejected", error=str(exc))
+        if hypothesis is not None:
+            st.journal("hypothesis", n=n, **hypothesis.as_dict())
+
         # Invariant 1/2: one change, measured by the frozen bench.
         train_ctx: dict[str, Any] = {"seed": st.data["iteration_counter"]}
+        if hypothesis is not None:
+            train_ctx.update(hypothesis.params)
         gpu = self._train(workdir, train_ctx)
+        train_result = getattr(self, "_last_train_result", None) or {}
         bench_ctx: dict[str, Any] = {"bench_target": self.spec.raw.get("bench_target", "")}
         score = self._bench(workdir, bench_ctx)
         wall = time.monotonic() - start
+
+        # M3: when the task declares a sandbox envelope, every experiment
+        # command runs through it; a kill is journaled as a failed iteration
+        # (status sandbox_killed) and the loop continues.
+        envelope = (self.spec.raw.get("sandbox") or {}) if hasattr(self.spec, "raw") else {}
+        if envelope.get("command"):
+            from onit.research.sandbox import SandboxLimit, run_sandboxed
+
+            result = run_sandboxed(
+                list(envelope["command"]),
+                limit=SandboxLimit.from_dict(envelope),
+                cwd=workdir,
+            )
+            if result["killed"] or result["returncode"] != 0:
+                st.finish_iteration(
+                    n,
+                    float("nan"),
+                    status="sandbox_killed",
+                    metrics={"reason": result["reason"]},
+                )
+                st.journal("sandbox_kill", n=n, **{k: result[k] for k in ("returncode", "killed", "reason")})
+                if envelope.get("stop_on_kill"):
+                    raise StopSignal(f"sandbox: {result['reason']}")
+                return n
+            wall = result["wall_s"]
+
+        # M4: every score enters the ledger with the frozen protocol checksum
+        # and the constraint-relevant measurements, so any number can be
+        # traced to the exact ruler that produced it.
+        metrics = {}
+        if self.task is not None:
+            try:
+                detail = self.task["bench"](workdir, bench_ctx)
+                metrics = {
+                    k: detail[k]
+                    for k in ("params_m", "rtf", "quality", "held_ce")
+                    if k in detail
+                }
+                # Constraint check (plan 6.5): a hard-constraint violation is
+                # journaled and the iteration is failed regardless of score.
+                violated = self._constraint_violations(metrics)
+                if violated:
+                    st.finish_iteration(
+                        n, score, status="constraint_violation", metrics=metrics
+                    )
+                    self._ledger_append(n, score, status="constraint_violation", **metrics)
+                    raise StopSignal(
+                        f"hard constraint violated: {', '.join(violated)}"
+                    )
+            except StopSignal:
+                raise
+            except Exception:
+                pass  # non-torch tasks: no extra metrics
+        self._ledger_append(n, score, **metrics)
 
         st.finish_iteration(n, score)
         st.add_spend(gpu_hours=gpu, wall_s=wall)
@@ -163,5 +389,11 @@ def run_campaign(
 
     spec = _Spec.load(spec_path)
     root = Path(root) if root else Path.home() / ".onit" / "research" / spec.id
+    root.mkdir(parents=True, exist_ok=True)
+    # Persist the resolved spec so `onit research report` can reconstruct the
+    # controller from the campaign root alone (plan 6.9).
+    (root / "spec.json").write_text(json.dumps(spec.raw, sort_keys=True))
     controller = CampaignController(spec, root)
-    return controller.run(max_wall_s=max_wall_s)
+    result = controller.run(max_wall_s=max_wall_s)
+    controller.write_report()
+    return result

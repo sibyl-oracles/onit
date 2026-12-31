@@ -28,6 +28,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     status_p = sub.add_parser("status", help="Print campaign state as JSON.")
     status_p.add_argument("root", help="Campaign root directory")
+    report_p = sub.add_parser(
+        "report", help="Write report.md (state, ledger, proxy caveat)."
+    )
+    report_p.add_argument("root", help="Campaign root directory")
 
 
 def _campaign_root(args: argparse.Namespace) -> Path:
@@ -68,5 +72,24 @@ def execute(args: argparse.Namespace) -> int:
             return 1
         print(state_path.read_text())
         return 0
-    print("usage: onit research {run,status}")
+    if args.research_command == "report":
+        state_path = Path(args.root) / "state.json"
+        spec_path = Path(args.root) / "spec.json"
+        if not state_path.exists() or not spec_path.exists():
+            print(json.dumps({
+                "error": "campaign root lacks state.json or spec.json",
+                "root": args.root,
+            }))
+            return 1
+        from onit.research.spec import CampaignSpec
+        from onit.research.campaign import CampaignController
+
+        ctrl = CampaignController(
+            CampaignSpec.from_dict(json.loads(spec_path.read_text())),
+            Path(args.root),
+        )
+        path = ctrl.write_report()
+        print(json.dumps({"report": str(path)}))
+        return 0
+    print("usage: onit research {run,status,report}")
     return 2

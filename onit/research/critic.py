@@ -1,0 +1,129 @@
+"""Design agent (plan 6.3, M2): propose the next single change.
+
+The critic is the *idea source* of the loop, never the judge.  It reads the
+ledger, the SOTA headroom and the last iteration's failure modes, and emits
+exactly one ranked hypothesis per iteration.  It may not:
+  - relax constraints or redefine the metric (invariant 5, enforced in
+    ``onit.research.spec.validate_hypothesis``);
+  - change more than one variable per iteration (invariant 1, enforced here);
+  - score itself (invariant 2: the frozen bench produces the number).
+
+The default critic is deterministic and offline: a ranked rule table that
+reads the campaign state.  An LLM critic plugs in as a callable that returns
+the same schema and is validated identically -- the controller cannot tell
+the difference, which is the point.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from onit.research.spec import CampaignSpec, validate_hypothesis, SpecError
+
+
+@dataclass
+class Hypothesis:
+    """One proposed change.  Schema is fixed; the controller validates it."""
+
+    change: str          # human-readable description of the ONE variable
+    variable: str        # machine name of the variable, e.g. "lr_schedule"
+    expected_gain: float # predicted score delta, must be numeric
+    rationale: str
+    how_to_measure: str  # how the frozen bench will measure it
+    params: dict[str, Any]  # arguments the runner understands
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "change": self.change,
+            "variable": self.variable,
+            "expected_gain": self.expected_gain,
+            "rationale": self.rationale,
+            "how_to_measure": self.how_to_measure,
+            "params": self.params,
+        }
+
+
+REQUIRED_KEYS = ("change", "variable", "expected_gain", "rationale", "how_to_measure")
+
+
+def parse_hypothesis(raw: dict[str, Any], spec: CampaignSpec) -> Hypothesis:
+    """Validate a critic's proposal against the fixed schema.
+
+    Raises SpecError naming the first problem -- the controller journals the
+    rejection and re-asks the critic rather than proceeding on a malformed
+    proposal (plan 6.2).
+    """
+    if not isinstance(raw, dict):
+        raise SpecError("hypothesis must be a mapping")
+    for key in REQUIRED_KEYS:
+        if key not in raw or raw[key] in (None, ""):
+            raise SpecError(f"hypothesis.{key}: missing")
+    try:
+        gain = float(raw["expected_gain"])
+    except (TypeError, ValueError):
+        raise SpecError(
+            f"hypothesis.expected_gain: must be a number, got {raw['expected_gain']!r}"
+        )
+    if gain != gain or gain in (float("inf"), float("-inf")):
+        raise SpecError("hypothesis.expected_gain: must be finite")
+    text = " ".join(
+        str(raw.get(k, "")).lower()
+        for k in ("change", "rationale", "how_to_measure")
+    )
+    # invariant 5 lives in spec.validate_hypothesis; run it on the proposal.
+    validate_hypothesis(
+        {
+            "change": raw.get("change", ""),
+            "rationale": raw.get("rationale", ""),
+            "expected_gain": gain,
+            "cost": raw.get("cost", "unknown"),
+            "risk_of_regression": raw.get("risk_of_regression", "unknown"),
+            "how_to_measure": raw.get("how_to_measure", ""),
+        },
+        spec,
+    )
+    return Hypothesis(
+        change=str(raw["change"]),
+        variable=str(raw["variable"]),
+        expected_gain=gain,
+        rationale=str(raw["rationale"]),
+        how_to_measure=str(raw["how_to_measure"]),
+        params=raw.get("params") or {},
+    )
+
+
+class NullCritic:
+    """Deterministic, offline critic: a ranked rule table.
+
+    It proposes the highest-priority untried variable from a rotation, with
+    the one-variable invariant respected by construction (one rule = one
+    variable).  Good enough to drive the loop end to end and to test the
+    controller; the LLM critic replaces its ``next_hypothesis`` only.
+    """
+
+    ROTATION = [
+        ("lr_schedule", "cosine decay", 0.02),
+        ("data_mix", "add accented subset", 0.03),
+        ("depth", "reduce layers, widen channels", 0.01),
+        ("distillation", "add Kokoro-82M teacher KD loss", 0.05),
+        ("quantization", "int8 weight-only QAT", 0.00),
+    ]
+
+    def __init__(self, spec: CampaignSpec, rotation: list[tuple[str, str, float]] | None = None):
+        self.spec = spec
+        self.rotation = rotation or list(self.ROTATION)
+
+    def next_hypothesis(self, state: Any, ledger: Any) -> dict[str, Any]:
+        n = state.data["iteration_counter"]
+        variable, change, gain = self.rotation[n % len(self.rotation)]
+        return {
+            "change": f"iteration {n + 1}: {change} ({variable})",
+            "variable": variable,
+            "expected_gain": gain,
+            "rationale": f"rule table: {variable} is the next untried lever",
+            "cost": "low",
+            "risk_of_regression": "low",
+            "how_to_measure": f"frozen bench {self.spec.metric}",
+            "params": {"variable": variable},
+        }

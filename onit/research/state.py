@@ -89,8 +89,23 @@ class CampaignState:
         entry.update(
             {"score": score, "status": status, "metrics": metrics or {}}
         )
+        import math
+
         best = self.data["best"]
-        if best is None or score > best["score"]:
+        if (
+            best is None
+            and status == "ok"
+            and isinstance(score, (int, float))
+            and math.isfinite(score)
+        ):
+            self.data["best"] = {"score": score, "iteration": n}
+        elif (
+            best is not None
+            and status == "ok"
+            and isinstance(score, (int, float))
+            and math.isfinite(score)
+            and score > best["score"]
+        ):
             self.data["best"] = {"score": score, "iteration": n}
         self.save()
         self.journal("iteration_end", n=n, score=score, status=status)
@@ -115,10 +130,14 @@ class CampaignState:
     # -- reads -------------------------------------------------------------
     @property
     def scores(self) -> list[float]:
+        import math
+
         return [
             it["score"]
             for it in self.data["iterations"]
-            if it.get("status") == "ok" and isinstance(it.get("score"), (int, float))
+            if it.get("status") == "ok"
+            and isinstance(it.get("score"), (int, float))
+            and math.isfinite(it["score"])
         ]
 
     def recent_scores(self, window: int) -> list[float]:
