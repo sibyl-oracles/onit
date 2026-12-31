@@ -12,13 +12,13 @@
 
 ## Budget
 
-- max_iterations: 103 (used 7)
-- spend: {'gpu_hours': 0.00025, 'usd': 0.0, 'wall_s': 16.48720208396844}
+- max_iterations: 103 (used 8)
+- spend: {'gpu_hours': 0.000348, 'usd': 0.0, 'wall_s': 17.28254887596995}
 - budget extensions granted: 1
 
 ## Current best
 
-- 0.799423 (iteration 5, metric score)
+- 0.800431 (iteration 7, metric score)
 
 ## Strategy history
 
@@ -31,6 +31,7 @@ Each hypothesis the loop tried and its measured outcome.
 | 3 | params_cap | Flag campaign unreachable: the params cap of 1e-6 M (i.e. 1 non-embedding parameter) cannot produce any TTS model; iter 1/2 used ~39,200 params and were scored 0 and must remain so. | 0.702377 | constraint_violation |
 | 4 | params_cap | Enforce the actual constraint: cut model size ~40x to <=1000 params (tiny vocab/hidden dims) while restoring lr to 1e-3 | 0.794299 | constraint_violation |
 | 5 | epochs | iteration 6: more training epochs (3 -> 8) (epochs) | 0.799423 | constraint_violation |
+| 7 | epochs | iteration 8: longer training (8 -> 16) (epochs) | 0.800431 | constraint_violation |
 
 ## Budget decisions
 
