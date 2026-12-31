@@ -16,6 +16,7 @@ import json
 import math
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -742,3 +743,80 @@ class TestCampaignE2E:
         assert rc == 0
         state = json.loads(buf.getvalue())
         assert state["iteration_counter"] == 1
+
+
+class TestStalledCampaignVisibility:
+    """M10.1: a campaign whose process died mid-iteration must be visible as
+    stalled, not silently "running" with zero progress in status/report."""
+
+    def _spec(self, **over):
+        return _spec(
+            id="m10-stall",
+            task="tts-tiny",
+            target={"metric": "score", "goal": ">= 0.80"},
+            constraints={"params": "< 10M", "rtf": "< 1.0"},
+            budget={"max_iterations": 3},
+            **over,
+        )
+
+    def test_orphaned_iteration_recovered_on_reload(self, tmp_path):
+        """An iteration left status=running with a score (process died after
+        the bench but before finish) is failed as orphaned when a fresh
+        controller loads the state."""
+        root = tmp_path / "c"
+        spec = self._spec()
+        ctrl = CampaignController(spec, root)
+        ctrl.step()
+        # Simulate the kill: last iteration stuck at running WITH a score.
+        st = ctrl.state
+        assert st.data["iterations"][-1]["status"] != "running"  # sanity
+        st.data["iterations"][-1]["status"] = "running"
+        st.save()
+        (root / "state.json").write_text((root / "state.json").read_text())
+
+        ctrl2 = CampaignController(spec, root)
+        it = ctrl2.state.data["iterations"][-1]
+        assert it["status"] == "orphaned"
+        journal = (root / "journal.jsonl").read_text()
+        assert "iteration_orphaned" in journal
+        # The campaign still runs to completion afterwards.
+        res = ctrl2.run(max_wall_s=100)
+        assert res["iteration_counter"] == 3
+
+    def test_heartbeat_written_each_iteration(self, tmp_path):
+        ctrl = CampaignController(self._spec(), tmp_path / "c")
+        ctrl.run(max_wall_s=100)
+        hb = ctrl.state.data.get("heartbeat")
+        assert hb and hb["iteration"] >= 1
+        assert ctrl.state.heartbeat_age() < 60
+        journal = (tmp_path / "c" / "journal.jsonl").read_text()
+        assert "heartbeat" in journal
+
+    def test_report_flags_stale_running_campaign(self, tmp_path):
+        ctrl = CampaignController(self._spec(), tmp_path / "c")
+        ctrl.step()
+        # Forge a long-dead heartbeat while status still says running.
+        ctrl.state.data["heartbeat"] = {
+            "ts": time.time() - 7200,
+            "iteration": 1,
+            "pid": 12345,
+        }
+        ctrl.state.save()
+        report = ctrl.write_report()
+        text = report.read_text()
+        assert "not progressing" in text
+        assert "research resume" in text
+        # And a fresh campaign (recent heartbeat) is not flagged.
+        root2 = tmp_path / "fresh"
+        ctrl2 = CampaignController(self._spec(), root2)
+        ctrl2.run(max_wall_s=100)
+        text2 = ctrl2.write_report().read_text()
+        assert "not progressing" not in text2
+
+    def test_report_lists_iterations(self, tmp_path):
+        ctrl = CampaignController(self._spec(), tmp_path / "c")
+        ctrl.run(max_wall_s=100)
+        text = ctrl.write_report().read_text()
+        assert "## Iterations" in text
+        assert "| 1 |" in text
+        assert "| 3 |" in text

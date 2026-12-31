@@ -66,6 +66,27 @@ class CampaignState:
         record = {"ts": time.time(), "event": event, **fields}
         _append_jsonl(self.journal_path, record)
 
+    def heartbeat(self) -> None:
+        """Stamp "the controller is alive, iteration N is in flight".
+
+        Written at the start of every train call; a report/status can then
+        tell a healthy mid-iteration campaign from one whose process died
+        days ago while status still says "running" (M10.1).
+        """
+        it = self.data["iterations"][-1] if self.data["iterations"] else None
+        self.data["heartbeat"] = {
+            "ts": time.time(),
+            "iteration": it["n"] if it else None,
+            "pid": os.getpid(),
+        }
+        self.save()
+        self.journal("heartbeat", iteration=it["n"] if it else None)
+
+    def heartbeat_age(self) -> float | None:
+        """Seconds since the last heartbeat; None if never written."""
+        hb = self.data.get("heartbeat")
+        return time.time() - float(hb["ts"]) if hb and hb.get("ts") else None
+
     # -- mutations (each save()s; cheap at campaign scale) ----------------
     def begin_iteration(self, change: str) -> int:
         self.data["iteration_counter"] += 1

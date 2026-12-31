@@ -31,6 +31,11 @@ class StopSignal(Exception):
         super().__init__(reason)
 
 
+# Heartbeats older than this (with the stamped iteration still unfinished)
+# mean the campaign process is gone or hung; the report says so (M10.1).
+_STALE_S = 30 * 60
+
+
 class CampaignController:
     """Deterministic orchestration of one research campaign."""
 
@@ -47,6 +52,7 @@ class CampaignController:
         self.spec = spec
         self.root = Path(root)
         self.state = CampaignState(self.root, spec.id)
+        self._recover_orphaned_iterations()
         # Task resolution (M6): spec.task names a registry entry; the null
         # task stays the default and the fixture callables still win if the
         # caller injected them (back-compat with the M0 test suite).
@@ -92,6 +98,31 @@ class CampaignController:
             self._progress({"event": event, "campaign": self.spec.id, **fields})
         except Exception:
             pass
+
+    # -- crash recovery -----------------------------------------------------
+    def _recover_orphaned_iterations(self) -> None:
+        """Mark iterations left status="running" by a dead process.
+
+        The crash-safety contract guarantees state.json is consistent, but
+        the last iteration can be mid-flight when the process died (kill -9,
+        OOM, closed terminal).  Such an entry has a score but status
+        "running" forever -- the report then reads "running, best none" with
+        no progress.  On (re)construction, any finished-score entry stuck at
+        "running" is failed as ``orphaned`` so the ledger and stop rules see
+        an honest history (M10.1).
+        """
+        changed = False
+        for it in self.state.data["iterations"]:
+            if it.get("status") == "running" and "score" in it:
+                it["status"] = "orphaned"
+                self.state.journal(
+                    "iteration_orphaned",
+                    n=it["n"],
+                    score=it.get("score"),
+                )
+                changed = True
+        if changed:
+            self.state.save()
 
     # -- task resolution ----------------------------------------------------
     def _resolve_task(self) -> dict[str, Any] | None:
@@ -227,10 +258,26 @@ class CampaignController:
 
         path = path or (self.root / "report.md")
         st = self.state.data
+        # Staleness (M10.1): "running" means nothing without a heartbeat --
+        # a dead process leaves status "running" for days.  Age over
+        # STALE_S with the heartbeat's iteration never finishing means the
+        # campaign is not progressing; say so plainly.
+        hb_age = self.state.heartbeat_age()
+        stale = st["status"] == "running" and hb_age is not None and hb_age > _STALE_S
+        status_line = f"- status: **{st['status']}**"
+        if stale:
+            status_line += (
+                f" — **not progressing**: last heartbeat {hb_age / 3600.0:.1f} h ago"
+                " (iteration"
+                f" {st.get('heartbeat', {}).get('iteration')}); the campaign"
+                " process is gone or hung. Rerun `\\research resume` to"
+                " continue from the checkpoint."
+            )
+        iters = st["iterations"]
         lines = [
             f"# Campaign report: {self.spec.id}",
             "",
-            f"- status: **{st['status']}**",
+            status_line,
             f"- iterations: {st['iteration_counter']}",
             f"- best {self.spec.metric}: {st['best']['score']:.4f} (iteration {st['best']['iteration']})"
             if st.get("best")
@@ -239,6 +286,25 @@ class CampaignController:
             f"- task: {getattr(self.spec, 'task', 'null')}"
             + (f" ({self.task['description']})" if self.task else ""),
             f"- bench protocol: {self.protocol.name} (sha {self.protocol.sha256[:12]}, frozen)",
+            "",
+            "## Iterations",
+            "",
+        ]
+        if iters:
+            lines.append("| n | change | score | status | metrics |")
+            lines.append("| --- | --- | --- | --- | --- |")
+            for it in iters[-20:]:
+                m = it.get("metrics") or {}
+                mtxt = ", ".join(f"{k}={v}" for k, v in sorted(m.items())) or "-"
+                change = (it.get("change") or "-")[:60]
+                score = it.get("score")
+                score_txt = f"{score:.4f}" if isinstance(score, (int, float)) else "-"
+                lines.append(
+                    f"| {it['n']} | {change} | {score_txt} | {it.get('status', '-')} | {mtxt} |"
+                )
+        else:
+            lines.append("_No iterations recorded yet._")
+        lines += [
             "",
             "## Proxy-metric caveat",
             "",
@@ -342,6 +408,9 @@ class CampaignController:
         train_ctx: dict[str, Any] = {"seed": st.data["iteration_counter"]}
         if hypothesis is not None:
             train_ctx.update(hypothesis.params)
+        # Heartbeat (M10.1): stamp liveness before the (possibly long) train
+        # call so a stalled or killed run is visible in status/report.
+        self.state.heartbeat()
         gpu = self._train(workdir, train_ctx)
         train_result = getattr(self, "_last_train_result", None) or {}
         bench_ctx: dict[str, Any] = {"bench_target": self.spec.raw.get("bench_target", "")}
