@@ -21,7 +21,8 @@ campaign can be started, watched and reported without leaving the chat:
 - ``\\research run <campaign.yaml> [--root DIR] [--max-wall-s N]``
 - ``\\research status [DIR]``
 - ``\\research report [DIR]``
-- ``\\research mode on|off [STATEMENT]`` -- research-loop mode: while it is
+- ``\\research start [STATEMENT]`` / ``\\research stop`` -- start or stop a
+- research campaign (M26 user-facing verbs; ``mode on|off`` still works).
   on, the prompt shows the mode and the goal, and every message typed is
   routed to the model as a research brief (state the problem, onit does the
   rest).
@@ -60,13 +61,14 @@ DEFAULT_MAX_WALL_S = 300.0
 MAX_CHUNKS = 48
 
 USAGE = (
-    "\\research run <campaign.yaml> [--root DIR] [--max-wall-s N]  "
+    "\\research start <TASK + GOALS + CONSTRAINTS>  Start a research campaign.\n"
+    "  \\research stop                            Stop the running campaign.\n"
+    "  \\research run <campaign.yaml> [--root DIR] [--max-wall-s N]  "
     "Start (or resume) a campaign.\n"
     "  \\research status [DIR]                    Show campaign state as JSON.\n"
     "  \\research report [DIR]                    Write and show report.md.\n"
     "  \\research resume [DIR]                   Resume a checkpointed campaign.\n"
-    "  \\research mode on <GOAL + CONSTRAINTS>   Research-loop mode on.\n"
-    "  \\research mode off                       Research-loop mode off."
+    "  (\\research mode on|off still works as an alias for start|stop.)"
 )
 
 
@@ -232,6 +234,20 @@ def _progress_line(event: dict) -> str | None:
         pkg, phase = event.get("pkg"), event.get("phase")
         if pkg and phase:
             return f"research: deps {phase}: {pkg}"
+    # M26: the plan-only phases stream events too -- the campaign used to
+    # run research -> plan -> publish in total silence because the lines
+    # below were missing and _make_sink dropped every event that had no
+    # mapping here.
+    if ev == "phase":
+        return f"research: phase {event.get('phase')}"
+    if ev == "plan_push":
+        return f"research: plan push -- {event.get('result')}"
+    if ev == "plan_published":
+        r = event.get("result") or {}
+        where = r.get("repo") or r.get("remote") or "campaign root"
+        push = str(r.get("push") or "")
+        note = "pushed" if push == "pushed" else f"push: {push or 'written locally'}"
+        return f"research: plan published ({note} -> {where})"
     return None
 
 
@@ -269,6 +285,11 @@ async def cmd_research(agent, arg: str) -> str:
             "the session.\n" + USAGE
         )
 
+    # M26: ``start`` is the user-facing verb for a brief-set campaign
+    # (``mode on`` remains an alias); ``stop`` existed and is unchanged.
+    if verb == "start":
+        verb = "mode"
+        tokens = ["on"] + tokens
     if verb in ("run", "status", "report", "mode", "stop", "resume"):
         pass
     elif verb == "error":
@@ -288,7 +309,8 @@ async def cmd_research(agent, arg: str) -> str:
         task.cancel()
         return (
             "\\research stop: cancelling the campaign.\n"
-            "State is checkpointed; \\research run <spec> resumes it."
+            "State is checkpointed; \\research resume (or \\research run"
+            " <spec>) continues it."
         )
 
     # -- mode --------------------------------------------------------------
@@ -302,7 +324,7 @@ async def cmd_research(agent, arg: str) -> str:
         from . import research_mode as _rm
 
         if not tokens:
-            return "\\research mode: give 'on <brief>' or 'off'.\n" + USAGE
+            return "\\research start: give the task, goals and constraints.\n" + USAGE
         switch = tokens[0].lower()
         if switch == "off":
             if _rm.turn_off(agent):
@@ -328,8 +350,8 @@ async def cmd_research(agent, arg: str) -> str:
         brief = " ".join(tokens[1:]).strip()
         if not brief:
             return (
-                "\\research mode on: state the goal and constraints, e.g.\n"
-                "  \\research mode on train a TTS model with MOS >= 4.3, "
+                "\\research start: state the task, goals and constraints, e.g.\n"
+                "  \\research start train a TTS model with MOS >= 4.3, "
                 "params < 10M, RTF < 1.0"
             )
         mode = _rm.turn_on(agent, brief)
@@ -386,7 +408,7 @@ async def cmd_research(agent, arg: str) -> str:
                 "writes the campaign spec, runs the loop and iterates until the\n"
                 "target beats the SOTA or a stop condition fires.\n"
                 "The prompt shows the mode and the goal while it is on.\n"
-                "\\research mode off ends it."
+                "\\research stop cancels it."
             )
 
         # M9: a real task needs real packages.  Missing deps are installed
@@ -419,7 +441,7 @@ async def cmd_research(agent, arg: str) -> str:
                     f"Goal:   {brief}\n"
                     f"Spec:   {spec_path}\n"
                     f"Error:  {exc}\n\n"
-                    "Rerun the same \\research mode on command to resume, or run\n"
+                    "Rerun the same \\research start command to resume, or run\n"
                     "\\research resume to continue from the written spec without\n"
                     "re-parsing the brief.  (pip's output for the failure is in\n"
                     f"{spec_path.parent / 'deps.json'}.)"
@@ -469,7 +491,7 @@ async def cmd_research(agent, arg: str) -> str:
             f"Root:   {spec_path.parent}\n\n"
             "The loop is running; progress streams below as it iterates.\n"
             "\\research status shows the checkpointed state,\n"
-            "\\research stop cancels the run, \\research mode off ends the mode."
+            "\\research stop cancels the run."
             + reset_note
             + dep_note
         )
@@ -491,7 +513,7 @@ async def cmd_research(agent, arg: str) -> str:
                 return (
                     f"\\research {verb}: no campaign under "
                     f"{Path.home() / '.onit' / 'research'}.\n"
-                    "Start one with \\research mode on <brief>."
+                    "Start one with \\research start <task + goals + constraints>."
                 )
         state_path = root / "state.json"
         if not state_path.exists():
@@ -505,7 +527,7 @@ async def cmd_research(agent, arg: str) -> str:
                 f"Files present: {listing}.\n"
                 "This looks like a launch that aborted before the first\n"
                 "checkpoint (e.g. dependency install failed).  Fix the deps\n"
-                "and rerun \\research mode on <brief> or \\research resume."
+                "and rerun \\research start <brief> or \\research resume."
             )
         import json
 
@@ -540,7 +562,7 @@ async def cmd_research(agent, arg: str) -> str:
                 return (
                     "\\research resume: no campaign under "
                     f"{Path.home() / '.onit' / 'research'}.\n"
-                    "Start one with \\research mode on <brief>."
+                    "Start one with \\research start <task + goals + constraints>."
                 )
         state_path = root / "state.json"
         if not state_path.exists():

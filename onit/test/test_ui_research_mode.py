@@ -54,7 +54,7 @@ class TestModeVerbs:
     def test_on_without_brief(self):
         agent = _FakeAgent()
         out = _dispatch("\\research mode on", agent)
-        assert "state the goal" in out
+        assert "state the task" in out
         assert agent.research_mode is None
 
     def test_unknown_switch(self):
@@ -68,13 +68,14 @@ class TestModeVerbs:
 
 
 class TestWrapping:
-    def test_wrap_contains_brief_and_rules(self):
+    def test_wrap_is_identity_m26(self):
+        # M26: no preamble -- a research session behaves like a normal one.
         agent = _FakeAgent()
         _dispatch("\\research mode on MOS >= 4.3", agent)
         task = rm.wrap_message(agent.research_mode, "make it better than SOTA")
-        assert "[research-loop mode is ON" in task
-        assert "make it better than SOTA" in task
-        assert "campaign spec" in task
+        assert task == "make it better than SOTA"
+        assert rm.PREAMBLE == ""
+        assert rm.PROMPT_PREFIX == ""
 
     def test_label_truncates(self):
         m = rm.ResearchMode(brief="a" * 200)
@@ -92,13 +93,11 @@ class TestPromptIndicator:
     def test_plain_prompt(self):
         assert self._ui()._prompt_text() == "➤ "
 
-    def test_mode_prompt_carries_goal(self):
+    def test_mode_prompt_is_plain_m26(self):
+        # M26: the prompt stays the plain check-mark even with mode on.
         ui = self._ui()
         ui.research_mode = rm.ResearchMode(brief="MOS >= 4.3, params < 10M")
-        p = ui._prompt_text()
-        assert p.startswith("⟳research·")
-        assert "MOS >= 4.3" in p
-        assert p.endswith("➤ ")
+        assert ui._prompt_text() == "➤ "
 
 
 class TestPydanticAgent:

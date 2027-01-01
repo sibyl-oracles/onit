@@ -11,21 +11,19 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Research-loop mode: the prompt states the goal, onit does the rest.
+"""Research-loop session state (M26: no special prompt, no preamble).
 
-``\\research mode on <statement>`` flips the session into research-loop mode
-(docs/research-loop/RESEARCH_LOOP_PLAN.md, Loop E).  While it is on:
+Historically ``\\research mode on <statement>`` rewrote the input prompt
+(``⿳research·<goal>``) and prefixed every message with a research-loop
+preamble.  The user asked for neither: a research session should look like an
+ordinary onit one.  M26 keeps the module as the session's memory that a
+research campaign is attached (who started it, the brief verbatim) but the
+prompt stays the plain ``✤ `` and messages flow through unwrapped.
 
-- the text prompt shows the mode and the goal, so it is never in doubt which
-  kind of session the next line will feed;
-- every non-command message is prefixed with a research-loop preamble and
-  routed to the agent -- the user states the problem and constraints in prose,
-  and the model is instructed to drive the loop (write the campaign spec, run
-  it, iterate) until the target beats the SOTA.
-
-Mode lives on the agent object as ``research_mode`` -- a plain attribute, no
-registry -- because the shell (onit.py) is the only other party that reads it,
-and the agent is what both the shell and the command dispatch already share.
+Mode still lives on the agent object as ``research_mode`` -- a plain
+attribute, no registry -- because the shell (onit.py) is the only other party
+that reads it, and the agent is what both the shell and the command dispatch
+already share.
 """
 
 from __future__ import annotations
@@ -35,34 +33,15 @@ from dataclasses import dataclass
 # The prompt prefix while mode is on.  Distinct from the plain "✎ " so a
 # glance at the input line answers "which mode am I in?" -- the same question
 # the stats row answers for the session name.
-PROMPT_PREFIX = "⟳research "
+# M26: no special prompt prefix and no message preamble.  The module keeps
+# both names for anything still importing them; both are inert by contract
+# and tested as such.
+PROMPT_PREFIX = ""
 
-# The preamble prepended to every message while mode is on.  It carries the
-# user's statement verbatim plus the rules the loop is held to, so the model
-# cannot mistake mode-time prose for an ordinary chat question.
-PREAMBLE = """\
-[research-loop mode is ON. The message below is a research brief, not chat.]
-
-The user has stated a research goal and its constraints. Your job is to drive
-the research loop (docs/research-loop/RESEARCH_LOOP_PLAN.md, Loop E) until the target is
-met -- better than the SOTA -- or a stop condition fires:
-
-1. Restate the goal, the target metric and the hard constraints, so they can
-   be checked against what the user meant.
-2. Write a campaign spec (campaign.yaml) with id, task, target.metric,
-   target.goal and at least one hard constraint. Use the task registry
-   (``null`` fixture first, real task when the plumbing is proven).
-3. Run it (``python -m onit.cli research run campaign.yaml``) and iterate:
-   propose, train, bench against the frozen protocol, record in the ledger.
-4. Stop on target met, plateau, regression, or budget exhaustion -- then say
-   which one fired and where the artifacts are (state.json, journal.jsonl,
-   ledger.csv, report.md).  The in-loop score is a proxy; say so.
-
-User's brief:
----
-{brief}
----
-"""
+# The preamble prepended to every mode-time message.  M26 makes it empty:
+# the user wants a research session to behave exactly like a normal onit
+# session -- same prompt, same message handling.
+PREAMBLE = ""
 
 
 @dataclass
@@ -82,8 +61,8 @@ class ResearchMode:
 
 
 def wrap_message(mode: ResearchMode, text: str) -> str:
-    """Prefix a mode-time message with the research-loop preamble."""
-    return PREAMBLE.format(brief=text.strip()) + text.strip()
+    """M26: the message passes through unchanged (PREAMBLE is empty)."""
+    return PREAMBLE + text.strip() if PREAMBLE else text
 
 
 def get(agent) -> ResearchMode | None:

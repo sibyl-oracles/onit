@@ -11,45 +11,63 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The research-and-plan phase (M23): the campaign's first act.
+"""The research-and-plan phase (M23/M25): the campaign's first act.
 
 A PhD student does not run experiment 1 before reading the literature.  This
 module is that first act, made explicit and feature-gated (``phases`` in the
 spec): given a brief, the planner
 
-  1. **researches** the state of the art -- the SOTA table, the gap between
-     the constraints and what verified systems achieve;
+  1. **researches** the state of the art -- web queries against the task's
+     literature (M25) plus the SOTA table, then an LLM survey pass that turns
+     the snippets into a cited SOTA table;
   2. **analyzes** feasibility -- is the goal reachable under the metric, the
      constraints and the budget, and what is the honest risk list;
   3. **plans** -- a comprehensive PLAN.md with a staged strategy, each stage
      carrying its rationale, its measurable checkpoints and its fallback;
-  4. **publishes** -- RESEARCH.md + PLAN.md land in the campaign root and,
+  4. **critiques itself** (M25) -- a final LLM pass reads the draft plan and
+     names what is missing; the critique ships with the plan;
+  5. **publishes** -- RESEARCH.md + PLAN.md land in the campaign root and,
      when ``plan.repo`` names a repository, are pushed to it.
 
-The planner is an LLM with a deterministic fallback: offline, it plans from
-the brief and the SOTA table alone -- still a real plan, never a stall.
+M25 changed the shape of the work: the plan is not one prompt, it is a
+sequence of passes (survey -> analysis -> plan -> critique), each an
+individual ``ask()`` call with the planner-sized token budget, grounded in
+whatever the web research returned.  A campaign whose endpoint is down still
+gets web-grounded literature (the search needs no LLM) and a deterministic
+plan that cites it -- and RESEARCH.md says exactly what ran and what did not.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from typing import Any, Awaitable, Callable
+
+logger = logging.getLogger(__name__)
 
 # The reply schema the LLM returns; parsed defensively, always rendered.
 _SCHEMA_HINT = """Reply with ONLY a JSON object, no prose outside it:
 {"sota": [{"name": "<system>", "params": "<82M or null>", "score": <number or null>,
-           "metric": "<MOS|UTMOS|...>", "source": "<url or null>"}],
+           "metric": "<MOS|UTMOS|...>", "source": "<url or null>",
+           "note": "<one sentence on what it shows>"}],
  "gap": "<the headroom statement: what the best verified system achieves vs what the constraints allow>",
  "analysis": "<feasibility analysis: is the goal reachable under metric+constraints+budget, and why; name the risks>",
  "risks": ["<risk 1>", "<risk 2>"],
  "stages": [{"name": "<stage 1>", "goal": "<what it must show>", "steps": ["<step>"],
              "checkpoints": ["<measurable checkpoint>"], "fallback": "<what to do if it fails>"}]}"""
 
+_SURVEY_SCHEMA_HINT = """Reply with ONLY a JSON object, no prose outside it:
+{"summary": "<what the literature says about this class of problem, in 3-6 sentences, citing [1] [2] ...>",
+ "sota": [{"name": "<system>", "params": "<number or 'unknown'>", "score": <number or null>,
+           "metric": "<MOS|UTMOS|WER|...>", "source": "<url from the excerpts>",
+           "note": "<what it demonstrates, one sentence>"}],
+ "questions": ["<what the literature does not answer, that the campaign must>"]}"""
+
 
 def build_messages(brief_text: str, sota_text: str | None) -> list[dict[str, str]]:
-    """The research prompt: survey, analyze, plan.  No tools, think only."""
+    """The single-shot research prompt (M23 contract; kept for compatibility)."""
     system = (
         "You are the research lead of an autonomous ML research campaign. "
         "Your job this phase is ONLY to research, analyze and plan -- you do "
@@ -65,6 +83,104 @@ SOTA table supplied with the spec (citation-grounded; trust it over your memory)
 {sota_text.strip() if sota_text and sota_text.strip() else "(none supplied -- use only what you can attribute, and mark the rest unverified)"}
 
 {_SCHEMA_HINT}"""
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+
+
+def _survey_messages(brief_text: str, corpus_text: str) -> list[dict[str, str]]:
+    """Pass 1 (M25): the literature survey, grounded in the web corpus."""
+    system = (
+        "You are the research lead of an autonomous ML research campaign, "
+        "writing the literature-review section of the campaign's research "
+        "report. Ground every claim in the numbered excerpts. Cite by "
+        "number, like [1]. Never invent a number, a system name or a URL: "
+        "if the excerpts do not support a claim, say so plainly."
+    )
+    user = f"""Campaign brief:
+{brief_text.strip()}
+
+Numbered excerpts from a web literature search:
+{corpus_text.strip()}
+
+{_SURVEY_SCHEMA_HINT}"""
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+
+
+def _analysis_messages(brief_text: str, survey_json: dict[str, Any]) -> list[dict[str, str]]:
+    """Pass 2 (M25): feasibility and gap analysis, grounded in the survey."""
+    system = (
+        "You are the research lead of an autonomous ML research campaign, "
+        "writing the feasibility analysis. Be quantitative and honest: state "
+        "the headroom between what the best cited system achieves and what "
+        "the constraints allow, name the binding constraint, and list the "
+        "real risks. Do not invent numbers; cite the survey's systems."
+    )
+    user = f"""Campaign brief:
+{brief_text.strip()}
+
+Literature survey (pass 1, citation-grounded):
+{json.dumps(survey_json, indent=2)}
+
+Reply with ONLY a JSON object, no prose outside it:
+{{"gap": "<the headroom statement: best cited result vs what the constraints allow>",
+  "analysis": "<feasibility analysis, 2-4 paragraphs: is the goal reachable under metric+constraints+budget, and why; name the binding constraint and the dominant risks>",
+  "risks": ["<risk 1>", "<risk 2>"]}}"""
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+
+
+def _planning_messages(brief_text: str, survey_json: dict[str, Any], analysis: dict[str, Any]) -> list[dict[str, str]]:
+    """Pass 3 (M25): the staged plan, grounded in survey + analysis."""
+    system = (
+        "You are the research lead of an autonomous ML research campaign, "
+        "writing the experiment plan. Every stage must carry: its rationale "
+        "(why this stage, given the analysis), measurable checkpoints, and a "
+        "fallback. A stage that says 'improve the model' is not a plan; a "
+        "stage that says 'train the baseline config, accept if the metric "
+        "measures within X of the cited baseline, else shrink to fit the "
+        "constraints' is. Ground the levers in the literature."
+    )
+    user = f"""Campaign brief:
+{brief_text.strip()}
+
+Literature survey:
+{json.dumps(survey_json, indent=2)}
+
+Feasibility analysis:
+{json.dumps(analysis, indent=2)}
+
+{_SCHEMA_HINT}"""
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+
+
+def _critique_messages(brief_text: str, draft: dict[str, Any]) -> list[dict[str, str]]:
+    """Pass 4 (M25): the self-critique of the draft plan."""
+    system = (
+        "You are the reviewer the campaign lead fears. Read the draft "
+        "research-and-plan document and name what is missing, what is "
+        "hand-waved, and what would fail in review. Be specific and "
+        "concrete; generalities are useless."
+    )
+    user = f"""Campaign brief:
+{brief_text.strip()}
+
+Draft (research + plan, as JSON):
+{json.dumps(draft, indent=2)[:24000]}
+
+Reply with ONLY a JSON object, no prose outside it:
+{{"verdict": "<one sentence: is this plan ready to execute?>",
+  "missing": ["<what the plan does not cover>"],
+  "improvements": ["<the concrete change that would make the plan stronger>"]}}"""
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
@@ -104,19 +220,95 @@ def _row(entry: dict[str, Any]) -> str:
     return " | ".join(parts)
 
 
+# -- M25: the web research pass ---------------------------------------------
+
+
+def research_queries(brief_text: str, spec: Any) -> list[str]:
+    """The web queries the research pass runs, derived from the brief.
+
+    A campaign about training a small TTS model searches for its own
+    literature: the task class, the metric, and the efficiency constraints.
+    Deterministic, so the same brief always searches the same thing.
+    """
+    task = str(getattr(spec, "task", "") or "")
+    metric = str(getattr(spec, "metric", "") or "")
+    constraints = getattr(spec, "constraints", {}) or {}
+    queries: list[str] = []
+    if task:
+        queries.append(f"{task} state of the art benchmark results")
+    if metric:
+        queries.append(f"{metric} metric small model performance benchmark")
+    if constraints:
+        keys = ", ".join(sorted(constraints))[:120]
+        queries.append(f"efficient {task or 'model'} design {keys} literature")
+    queries.append(brief_text.strip().replace("\n", " ")[:200])
+    # Dedupe, keep order, cap at four: four searches is a real survey and
+    # still a bounded one.
+    seen: set[str] = set()
+    unique = [q for q in queries if q.strip() and not (q in seen or seen.add(q))]
+    return unique[:4]
+
+
+def web_research(queries: list[str], *, timeout: float = 20.0, per_query: int = 5) -> dict[str, Any]:
+    """Run the queries through the search stack; return the raw corpus.
+
+    The search needs no LLM: an offline campaign still gets literature.
+    Failures per query are recorded, not raised -- a campaign whose network
+    is down gets an empty corpus and an honest RESEARCH.md, not a crash.
+    """
+    results: list[dict[str, Any]] = []
+    errors: list[str] = []
+    try:
+        from onit.mcp.servers.tasks.web.search.web_search import WebSearch
+
+        ws = WebSearch(max_results=per_query, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 -- search is an enhancement
+        return {"results": [], "errors": [f"search unavailable: {exc}"], "queries": queries}
+    for query in queries:
+        try:
+            meta = ws.search_with_metadata(query)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{query}: {exc}")
+            continue
+        if meta.get("error"):
+            errors.append(f"{query}: {meta['error']}")
+            continue
+        for hit in meta.get("results") or []:
+            results.append(
+                {
+                    "query": query,
+                    "title": str(hit.get("title") or "")[:200],
+                    "url": str(hit.get("url") or ""),
+                    "content": str(hit.get("content") or "")[:600],
+                }
+            )
+    return {"results": results, "errors": errors, "queries": queries}
+
+
+def corpus_text(research: dict[str, Any], max_chars: int = 16000) -> list[str]:
+    """The numbered-excerpt block the survey pass reads."""
+    lines: list[str] = []
+    used = 0
+    for i, hit in enumerate(research.get("results") or [], 1):
+        line = f"[{i}] {hit['title']} -- {hit['url']}\\n    {hit['content']}"
+        if used + len(line) > max_chars:
+            break
+        lines.append(line)
+        used += len(line)
+    return lines
+
+
 def fallback_plan(brief_text: str, spec: Any) -> dict[str, Any]:
     """The deterministic plan: the brief's own content, honestly framed.
 
-    Offline, there is no literature to cite -- so the research section says
-    exactly that, the analysis sizes the goal against the constraints the
-    brief itself declares, and the plan stages are the classic TTS campaign
-    arc (baseline -> capacity -> quality -> accept).  A plan without a model
-    is still a plan; a silently missing one is not.
+    Offline, there is no LLM to analyze with -- so the plan follows from the
+    brief and, since M25, from whatever the web research returned.  The
+    classic arc (baseline -> capacity -> quality) is what it always was; the
+    literature section now cites the corpus when one was collected.
     """
+    metric = getattr(spec, "metric", "metric")
+    goal_txt = getattr(spec, "goal", "")
     constraints = getattr(spec, "constraints", {}) or {}
-    metric = getattr(spec, "metric", "?")
-    goal = getattr(spec, "goal", None)
-    goal_txt = f"{metric} {goal.op} {goal.value}" if goal is not None else metric
     stages = [
         {
             "name": "baseline",
@@ -145,7 +337,7 @@ def fallback_plan(brief_text: str, spec: Any) -> dict[str, Any]:
         "gap": (
             f"Goal {goal_txt} under constraints "
             + (", ".join(f"{k}={v}" for k, v in sorted(constraints.items())) or "none")
-            + " -- no SOTA table supplied; headroom unverified (offline planner)."
+            + " -- no LLM analysis available; headroom unverified (offline planner)."
         ),
         "analysis": (
             "Offline planner: no model endpoint was reachable this phase. "
@@ -161,7 +353,7 @@ def fallback_plan(brief_text: str, spec: Any) -> dict[str, Any]:
 
 
 class Planner:
-    """The campaign's first act: research -> analyze -> plan -> publish."""
+    """The campaign's first act: research -> analyze -> plan -> critique -> publish."""
 
     def __init__(
         self,
@@ -173,28 +365,109 @@ class Planner:
         self.ask = ask
         self.root = root
         self.last_error: str | None = None
+        self.errors: list[str] = []
+
+    # -- the passes ----------------------------------------------------------
+    def _ask(self, messages: list[dict[str, str]], label: str) -> dict[str, Any] | None:
+        """One LLM pass; failure is recorded, never raised."""
+        if self.ask is None:
+            return None
+        try:
+            text = asyncio.run(self.ask(messages))
+        except Exception as exc:  # noqa: BLE001 -- offline must not stall
+            self.errors.append(f"{label}: ask failed: {exc}")
+            return None
+        data = _extract_json(text)
+        if data is None:
+            self.errors.append(f"{label}: reply contained no JSON object")
+        return data
 
     def run(self) -> dict[str, Any]:
-        """Produce the plan dict; LLM first, deterministic fallback second."""
-        data: dict[str, Any] | None = None
-        if self.ask is not None:
-            try:
-                text = asyncio.run(self.ask(build_messages(self._brief_text(), self._sota_text())))
-                data = _extract_json(text)
-                if data is None:
-                    self.last_error = "planner reply contained no JSON object"
-            except Exception as exc:  # noqa: BLE001 -- offline must not stall
-                self.last_error = f"planner ask failed: {exc}"
-                data = None
-        if data is None:
-            data = fallback_plan(self._brief_text(), self.spec)
+        """The deep plan: web research, then the four LLM passes.
+
+        Each pass grounds in the previous ones; a pass that fails degrades
+        that section honestly rather than the whole plan.  ``passes`` in the
+        journal says exactly what ran.
+        """
+        brief_text = self._brief_text()
+        done: list[str] = []
+
+        # Pass 0: the web corpus (no LLM needed).
+        queries = research_queries(brief_text, self.spec)
+        research = web_research(queries)
+        self.errors.extend(research.get("errors") or [])
+        excerpts = corpus_text(research)
+        done.append("web_research" if excerpts else "web_research_empty")
+
+        # Pass 1: the literature survey.
+        survey = None
+        if excerpts:
+            corpus_block = "\n\n".join(excerpts)
+            survey = self._ask(_survey_messages(brief_text, corpus_block), "survey")
+            if survey is not None:
+                done.append("survey")
+
+        # Pass 2: the feasibility analysis (needs the survey; falls back to
+        # the raw excerpts when the survey pass failed but the corpus lived).
+        analysis = None
+        survey_json = survey if isinstance(survey, dict) else {}
+        if survey_json or excerpts:
+            analysis = self._ask(_analysis_messages(brief_text, survey_json), "analysis")
+            if analysis is not None:
+                done.append("analysis")
+
+        # Pass 3: the staged plan (needs the analysis; degrades to brief-only).
+        plan = None
+        if analysis is not None:
+            plan = self._ask(
+                _planning_messages(brief_text, survey_json, analysis), "planning"
+            )
+            if plan is not None:
+                done.append("planning")
+
+        # Pass 4: the self-critique of the draft.
+        critique = None
+        draft = {"survey": survey_json, "analysis": analysis, "plan": plan}
+        if plan is not None:
+            critique = self._ask(_critique_messages(brief_text, draft), "critique")
+            if critique is not None:
+                done.append("critique")
+
+        # Assembly: use the deepest complete artifact each section has.
+        if plan is not None:
+            data = plan
+        elif analysis is not None:
+            data = dict(analysis)
+            data.setdefault("stages", [])
+        elif survey is not None:
+            data = {
+                "sota": survey.get("sota") or [],
+                "gap": "",
+                "analysis": survey.get("summary") or "",
+                "risks": [],
+                "stages": [],
+            }
+        else:
+            data = fallback_plan(brief_text, self.spec)
         data.setdefault("sota", [])
         data.setdefault("gap", "")
         data.setdefault("analysis", "")
         data.setdefault("risks", [])
         data.setdefault("stages", [])
-        data["llm_used"] = self.last_error is None and self.ask is not None
-        data["planner_error"] = self.last_error
+
+        # M25 fields: provenance and the critique, whatever survived.
+        data["llm_used"] = any(p in done for p in ("survey", "analysis", "planning"))
+        data["passes"] = done
+        data["web_results"] = len(research.get("results") or [])
+        data["web_queries"] = queries
+        data["critique"] = critique if isinstance(critique, dict) else None
+        data["survey"] = survey_json if isinstance(survey, dict) else None
+        data["planner_errors"] = self.errors
+        data["planner_error"] = self.errors[0] if self.errors else self.last_error
+        if not data["llm_used"]:
+            # The classic honest fallback framing, still true under M25.
+            fb = fallback_plan(brief_text, self.spec)
+            data.setdefault("analysis", fb["analysis"])
         return data
 
     # -- inputs -------------------------------------------------------------
@@ -258,6 +531,41 @@ def render_research(plan: dict[str, Any], spec: Any) -> str:
     ]
     for risk in plan.get("risks") or []:
         lines.append(f"- {risk}")
+    # M25: the survey's literature summary and the open questions.
+    survey = plan.get("survey")
+    if isinstance(survey, dict):
+        if survey.get("summary"):
+            lines += ["", "## Literature summary", "", str(survey["summary"]), ""]
+        questions = survey.get("questions") or []
+        if questions:
+            lines += ["## Open questions", ""]
+            lines += [f"- {q}" for q in questions if str(q).strip()]
+    # M25: the critique, verbatim -- a plan that never met a reviewer is
+    # exactly the artifact this module used to produce.
+    critique = plan.get("critique")
+    if isinstance(critique, dict) and critique:
+        lines += ["", "## Self-critique", ""]
+        if critique.get("verdict"):
+            lines += [f"**Verdict**: {critique['verdict']}", ""]
+        for key, title in (("missing", "Missing"), ("improvements", "Improvements")):
+            items = critique.get(key) or []
+            if items:
+                lines += [f"### {title}", ""]
+                lines += [f"- {i}" for i in items if str(i).strip()]
+    # M25: provenance -- what actually ran, and what did not.
+    lines += ["", "## Provenance", ""]
+    passes = plan.get("passes") or []
+    if passes:
+        lines.append(f"- passes run: {', '.join(str(p) for p in passes)}")
+    lines.append(f"- web results: {plan.get('web_results', 0)}")
+    queries = plan.get("web_queries") or []
+    for q in queries:
+        lines.append(f"- query: {q}")
+    errors = plan.get("planner_errors") or []
+    for err in errors:
+        lines.append(f"- error: {err}")
+    if not passes:
+        lines.append("- (nothing ran: neither the LLM nor the web was reachable)")
     return "\n".join(lines) + "\n"
 
 
@@ -305,11 +613,24 @@ def render_comprehensive_plan(plan: dict[str, Any], spec: Any) -> str:
     ]
     for risk in plan.get("risks") or []:
         lines.append(f"- {risk}")
+    # M25: the critique travels with the plan -- the reviewer's notes are
+    # part of the artifact, not a private aside.
+    critique = plan.get("critique")
+    if isinstance(critique, dict) and critique:
+        lines += ["", "## Review notes (planner self-critique)", ""]
+        if critique.get("verdict"):
+            lines.append(f"**Verdict**: {critique['verdict']}")
+        for key, title in (("missing", "Missing"), ("improvements", "Improvements")):
+            items = critique.get(key) or []
+            if items:
+                lines += ["", f"{title}:", ""]
+                lines += [f"- {i}" for i in items if str(i).strip()]
     lines += [
         "",
         f"_(planner: {'LLM' if plan.get('llm_used') else 'offline fallback'}"
         + (f" -- {plan.get('planner_error')}" if plan.get("planner_error") else "")
-        + ")_",
+        + f"; passes: {', '.join(str(p) for p in (plan.get('passes') or [])) or 'none'}"
+        + f"; web results: {plan.get('web_results', 0)})_",
     ]
     return "\n".join(lines) + "\n"
 

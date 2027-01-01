@@ -2242,14 +2242,12 @@ class ChatUI:
     def _prompt_text(self) -> str:
         """The prompt string for this read.
 
-        Research-loop mode rewrites the prompt so the input line says which
-        kind of session the next line feeds: the mode marker plus a short
-        label of the goal.  The plain prompt keeps its check-mark.
+        M26: research mode does not rewrite the prompt -- a research session
+        looks like an ordinary onit one.  The mode object survives (it
+        carries the brief for ``\research status``), but the input line is
+        always the plain check-mark.
         """
-        mode = self.research_mode
-        if mode is None:
-            return "➤ "
-        return f"⟳research·{mode.label} ➤ "
+        return "➤ "
 
     def _input_with_history(self, prompt: str = "➤ ") -> str:
         """Dispatch to the platform-appropriate raw-input implementation."""
