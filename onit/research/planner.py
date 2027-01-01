@@ -735,6 +735,11 @@ def render_comprehensive_plan(plan: dict[str, Any], spec: Any) -> str:
         f"- task: **{getattr(spec, 'task', '?')}**",
         f"- target: {getattr(spec, 'metric', '?')} {getattr(spec, 'goal', '')}",
         "",
+        "> **Binding contract.** This plan is the campaign's source of truth.",
+        "> It is updated with measured progress after every experiment and",
+        "> re-pushed to the campaign repository; a stage moves to Done only on",
+        "> frozen-bench evidence.",
+        "",
         "## Headroom",
         "",
         str(plan.get("gap") or "-"),
@@ -781,6 +786,19 @@ def render_comprehensive_plan(plan: dict[str, Any], spec: Any) -> str:
             if items:
                 lines += ["", f"{title}:", ""]
                 lines += [f"- {i}" for i in items if str(i).strip()]
+    # M32: the progress block is the living part of the binding contract.
+    # It is bounded by markers so the iterate loop can replace exactly this
+    # section every iteration (plan.update_plan_progress) without touching
+    # the reviewed strategy above it.
+    lines += [
+        "",
+        "## Progress",
+        "",
+        "<!-- progress:start -->",
+        "_The loop has not run an experiment yet; this section is updated",
+        "and re-pushed after every iteration._",
+        "<!-- progress:end -->",
+    ]
     # M29: References -- the plan's [n] citations resolve to entry n here.
     lines += _render_references(plan.get("sources"))
     lines += [

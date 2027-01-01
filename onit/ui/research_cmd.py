@@ -290,6 +290,12 @@ def _progress_line(event: dict) -> str | None:
     # mapping here.
     if ev == "phase":
         return f"research: phase {event.get('phase')}"
+    if ev == "resume":
+        # M32: a resumed campaign says which stage it continues from.
+        stage = event.get("stage") or "?"
+        if stage == "iterate":
+            return "research: resume -- plan published, entering the iterate loop"
+        return f"research: resume -- continuing from the {stage} phase"
     if ev == "plan_push":
         return f"research: plan push -- {event.get('result')}"
     if ev == "plan_research":
@@ -344,6 +350,24 @@ def _progress_line(event: dict) -> str | None:
         if phase == "spec":
             return f"research: launch -- spec written to {event.get('path')}"
     return None
+
+
+def _heartbeat_line(state: dict) -> str | None:
+    """One proactive status line from the checkpointed state (M32)."""
+    best = state.get("best") or {}
+    spend = state.get("spend") or {}
+    parts = [
+        f"research: status -- {state.get('status', '?')} ({state.get('phase', '?')})",
+        f"iteration {state.get('iteration_counter', 0)}",
+    ]
+    if best:
+        parts.append(f"best {best.get('score')}")
+    spend = spend or {}
+    parts.append(
+        f"[{float(spend.get('gpu_hours') or 0.0):.2f} gpu-h,"
+        f" {float(spend.get('wall_s') or 0.0):.0f}s]"
+    )
+    return " | ".join(parts)
 
 
 def _make_sink(chat_ui, ui_loop):
@@ -729,21 +753,44 @@ async def cmd_research(agent, arg: str) -> str:
             # of silently rerunning.
             if status == "planned":
                 plan_path = root / "PLAN.md"
-                note = (
-                    "\\research resume: the campaign is plan-only"
-                    " (phases=[research, plan]) and its plan is published.\n"
-                    f"Plan:   {plan_path if plan_path.exists() else '(missing)'}\n"
-                    "The iterate phase is not enabled yet -- extend the"
-                    " spec's phases to run experiments."
-                )
-                if plan_path.exists():
-                    try:
-                        text = plan_path.read_text()
-                        head = "\n".join(text.splitlines()[:12])
-                        note += "\n\n" + head
-                    except Exception:
-                        pass
-                return note
+                # M32: iterate enabled?  The planned campaign continues from
+                # its published plan straight into the iterate loop (the
+                # controller skips research/plan on resume).  Only a
+                # genuinely plan-only spec still bounces.
+                iterate_on = False
+                try:
+                    import yaml as _yaml
+
+                    _spec_data = _yaml.safe_load(
+                        (root / "campaign.yaml").read_text()
+                    ) if (root / "campaign.yaml").exists() else {}
+                    iterate_on = "iterate" in (_spec_data or {}).get("phases", [])
+                except Exception:
+                    iterate_on = False
+                if iterate_on and (root / "RESEARCH.md").exists():
+                    # M32: resume means "continue from the last stage" --
+                    # the plan is published, so the loop continues into the
+                    # iterate phase (the shared run tail below launches it).
+                    resume_note = (
+                        "\nResuming from the published plan: entering the"
+                        " iterate phase (PLAN.md is the binding contract)."
+                    )
+                else:
+                    note = (
+                        "\\research resume: the campaign is plan-only"
+                        " (phases=[research, plan]) and its plan is published.\n"
+                        f"Plan:   {plan_path if plan_path.exists() else '(missing)'}\n"
+                        "The iterate phase is not enabled yet -- extend the"
+                        " spec's phases to run experiments."
+                    )
+                    if plan_path.exists():
+                        try:
+                            text = plan_path.read_text()
+                            head = "\n".join(text.splitlines()[:12])
+                            note += "\n\n" + head
+                        except Exception:
+                            pass
+                    return note
             # M21: a concluded campaign has a written recommendation in its
             # journal; resuming it would burn iterations against a decided
             # outcome, so surface the conclusion instead of silently rerunning.
@@ -822,6 +869,36 @@ async def cmd_research(agent, arg: str) -> str:
     ui_loop = asyncio.get_running_loop()
     _sink = _make_sink(chat_ui, ui_loop)
 
+    # M32: the proactive heartbeat.  Every HEARTBEAT_S the loop prints the
+    # checkpointed status on its own -- the user never has to type
+    # ``\research status`` to see where a long-running experiment is.  It
+    # reads state.json (written atomically after every step), so the
+    # heartbeat cannot corrupt anything and costs nothing on the worker.
+    import asyncio as _aio
+    import json as _hbjson
+
+    HEARTBEAT_S = 60.0
+    state_path = Path(root) / "state.json"
+
+    async def _heartbeat() -> None:
+        last_line: str | None = None
+        while True:
+            await _aio.sleep(HEARTBEAT_S)
+            try:
+                state = _hbjson.loads(state_path.read_text())
+            except Exception:
+                continue
+            line = _heartbeat_line(state)
+            if line is None or line == last_line:
+                continue
+            last_line = line
+            try:
+                chat_ui.notice(line, level="info")
+            except Exception:
+                pass
+
+    hb_task = chat_ui is not None and _aio.create_task(_heartbeat()) or None
+
     def _run():
         from ..research.deps import ensure_task_deps
         from ..research.spec import CampaignSpec as _CS
@@ -844,12 +921,19 @@ async def cmd_research(agent, arg: str) -> str:
     # moves) instead of handing the user a "run \research run again" note
     # every five minutes.  Each chunk checkpoints state.json, so an
     # interruption anywhere still resumes exactly where it stopped.
-    result = await asyncio.to_thread(_run)
-    if max_wall_s is None:
-        for _chunk in range(MAX_CHUNKS - 1):
-            if result.get("status") != "paused":
-                break
-            result = await asyncio.to_thread(_run)
+    try:
+        result = await asyncio.to_thread(_run)
+        if max_wall_s is None:
+            for _chunk in range(MAX_CHUNKS - 1):
+                if result.get("status") != "paused":
+                    break
+                result = await asyncio.to_thread(_run)
+    finally:
+        # M32: the proactive heartbeat stops with the campaign -- it belongs
+        # to this run only, and a cancelled or failed run must not leave it
+        # spinning against a frozen state.json.
+        if hb_task is not None:
+            hb_task.cancel()
 
     import json
 

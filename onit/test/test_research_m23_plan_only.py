@@ -209,7 +209,9 @@ def test_brief_phased_writes_plan_only_spec():
     base = parse_brief("train a TTS model with UTMOSv2 >= 4.3, params < 1M")
     assert "phases" not in base  # the original parser is untouched
     phased = parse_brief_phased("train a TTS model with UTMOSv2 >= 4.3, params < 1M")
-    assert phased["phases"] == ["research", "plan"]
+    # M32: the brief now writes the full arc (research, plan, iterate).
+    assert phased["phases"] == ["research", "plan", "iterate"]
     # and the phased dict parses as a valid spec
     spec = CampaignSpec.from_dict(phased)
-    assert spec.phases == ("research", "plan")
+    # M32: the full arc is the default -- research, plan, iterate.
+    assert spec.phases == ("research", "plan", "iterate")

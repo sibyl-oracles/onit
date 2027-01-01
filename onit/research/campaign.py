@@ -30,6 +30,18 @@ from onit.research.state import CampaignState
 # now does the same.  8 pivots = 8 distinct strategy axes tried.
 PIVOT_LIMIT = 8
 
+# M32: minimum wall-clock the campaign gets for the plan phase.  A guard
+# shorter than this still buys the full plan phase -- the guard caps the
+# iterate loop.
+PLAN_PHASE_FLOOR_S = 600.0
+
+
+from onit.research.plan import PROGRESS_START as _PROGRESS_START
+
+# Back-compat re-export: modules that check for the binding-contract
+# markers import PROGRESS_START from the controller (M32).
+PROGRESS_START = _PROGRESS_START
+
 
 class StopSignal(Exception):
     def __init__(self, reason: str) -> None:
@@ -317,8 +329,17 @@ class CampaignController:
         ``except: pass`` around this call ate every error.  The git push is
         still best-effort (no network must not kill a campaign), but the
         local write is not: it now raises, and the journal says why.
+        M32: when PLAN.md carries the binding-contract markers (the
+        comprehensive plan does since M32), only the bounded progress
+        section is replaced -- the reviewed strategy and references stay --
+        and the whole file is re-pushed.
         """
-        from onit.research.plan import write_plan, push_to_git, ensure_repo_remote
+        from onit.research.plan import (
+            write_plan,
+            update_plan_progress,
+            push_to_git,
+            ensure_repo_remote,
+        )
 
         repo = getattr(self.spec.plan, "repo", None)
         if repo:
@@ -327,7 +348,17 @@ class CampaignController:
             except Exception as exc:  # noqa: BLE001 -- remote setup is best-effort
                 self.state.journal("plan_push", result=f"remote setup failed: {exc}")
                 self._emit("plan_push", result=f"remote setup failed: {exc}")
-        path = write_plan(self.root, self.spec, self.state)
+        contract_path = self.root / "PLAN.md"
+        is_contract = contract_path.exists() and PROGRESS_START in contract_path.read_text()
+        if is_contract:
+            path, updated = update_plan_progress(self.root, self.spec, self.state)
+            # M32: a contract plan whose progress block is unchanged still
+            # counts as written -- but if update_plan_progress could not
+            # write (missing file raced away), fall back to the renderer.
+            if not updated and not path.exists():
+                path = write_plan(self.root, self.spec, self.state)
+        else:
+            path = write_plan(self.root, self.spec, self.state)
         if self.spec.plan.push_to_git:
             result = push_to_git(self.root, ["PLAN.md"])
             self.state.journal("plan_push", result=result)
@@ -458,11 +489,45 @@ class CampaignController:
         constraint_violation: str | None = None
         # M23: phased rollout.  Without ``iterate`` in the spec's phases the
         # campaign is plan-only: research -> analysis -> comprehensive plan
-        # -> push, then stop with status "planned".  No experiments, no
-        # training, no critic lever table -- the remaining phases are
-        # enabled later by extending the spec's phases list.
+        # -> push, then stop with status "planned".
         if "iterate" not in self.spec.phases:
             return self._run_plan_only()
+        # M32: resume from any earlier stage the checkpoint recorded.  A
+        # campaign that already published its plan (status "planned", e.g.
+        # it was run when phases were plan-only, or interrupted between
+        # publish and the first iteration) continues straight into the
+        # iterate loop -- research and planning are not re-done.
+        # M32: the plan phase (web + four LLM passes) takes a few minutes on
+        # its own -- the wall guard exists to cap the *iterate* loop, not to
+        # kill a campaign before it produced a plan.  Floor the deadline.
+        if deadline is not None:
+            deadline = max(deadline, time.monotonic() + PLAN_PHASE_FLOOR_S)
+        if self.state.data.get("status") == "planned":
+            if (self.root / "RESEARCH.md").exists():
+                self._emit("resume", stage="iterate")
+                self.state.set_status(
+                    "running", "resuming: plan published, entering the iterate loop"
+                )
+            else:
+                # M32: the plan was stopped before it published; redo the
+                # plan phase, then continue into the iterate loop.
+                self._emit("resume", stage="plan")
+                self.state.set_status("running", "resuming: plan phase")
+                handed = self._run_plan_only()
+                if handed is not None:
+                    return handed
+        # M32: a fresh campaign with the iterate phase enabled still starts
+        # at the beginning of the arc -- research and plan run first, then
+        # the loop.  _run_plan_only returns None when it hands back to the
+        # iterate loop, and a result (status planned) means plan-only.
+        elif (self.root / "RESEARCH.md").exists() and self.state.data.get("phase") == "plan":
+            self._emit("resume", stage="iterate")
+            self.state.set_status("running", "resuming: plan published, entering the iterate loop")
+        else:
+            self._emit("phase", phase="research")
+            handed = self._run_plan_only()
+            if handed is not None:
+                return handed
         try:
             while True:
                 self.step()
@@ -559,15 +624,23 @@ class CampaignController:
         )
         st.journal("plan_published", **result)
         self._emit("plan_published", **result)
-        st.set_status(
-            "planned",
-            "plan-only campaign (phases=[research, plan]): the comprehensive"
-            " plan is written and published; the iterate phase is not enabled"
-            " yet.",
-        )
-        self._emit("stop", status="planned", reason=st.data.get("reason", ""))
+        if "iterate" not in self.spec.phases:
+            st.set_status(
+                "planned",
+                "plan-only campaign (phases=[research, plan]): the comprehensive"
+                " plan is written and published; the iterate phase is not enabled"
+                " yet.",
+            )
+            self._emit("stop", status="planned", reason=st.data.get("reason", ""))
+            self.write_report()
+            return st.data
+        # M32: with ``iterate`` enabled (the default since the brief parser
+        # started writing the full arc), PLAN.md is the binding contract --
+        # the plan phase publishes it and the loop below updates its
+        # progress block and re-pushes it every iteration.
+        st.set_status("running", "plan published; iterating (PLAN.md is the binding contract)")
         self.write_report()
-        return st.data
+        return None
 
     # -- M21: the budget is a strategy decision -----------------------------
     def _on_budget_stop(self, reason: str, deadline: float | None) -> bool:

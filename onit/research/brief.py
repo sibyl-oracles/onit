@@ -154,16 +154,16 @@ def parse_brief_phased(
     campaign_id: str | None = None,
     progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """parse_brief + the M23 phased rollout: plan-only by default.
+    """parse_brief + phased rollout.  Since M32 a brief-set campaign runs
+    the full arc (research -> plan -> iterate); set ``phases`` by hand in
+    the spec for plan-only.
 
-    The user asked to enable the research-loop features one at a time,
-    starting with research -> analysis -> plan -> push, and to stop there.
-    The prose-to-spec translator honors that: a brief-set campaign now
-    writes ``phases: [research, plan]`` -- the campaign researches,
-    analyzes, writes and pushes the comprehensive plan, and stops with
-    status "planned".  The iterate phase is enabled by editing the spec
-    (``phases: [research, plan, iterate]``) or by code, not by a flag the
-    model can flip.
+    The user asked to enable the research-loop features one at a time.
+    That rollout is complete: since M32 the brief-set campaign runs the
+    full arc -- research, analyze, write and push the comprehensive plan,
+    then keep PLAN.md updated with measured progress every iteration
+    (the plan is the binding contract) -- and iterates until the target
+    is met or a stop condition fires.
 
     M30: ``progress`` receives one event per launch step as it happens --
     the brief parse, the GitHub owner resolution (a network call that used
@@ -200,7 +200,12 @@ def parse_brief_phased(
                 )
         except Exception:  # noqa: BLE001
             pass
-    spec["phases"] = ["research", "plan"]
+    # M32: the brief-set campaign now runs the full arc.  PLAN.md is the
+    # binding contract: written in the plan phase, then updated with the
+    # current progress block every iteration and pushed, so the published
+    # plan always reflects reality.  Set ``phases: [research, plan]`` by
+    # hand for the plan-only behavior.
+    spec["phases"] = ["research", "plan", "iterate"]
     return spec
 
 

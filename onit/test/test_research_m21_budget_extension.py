@@ -174,10 +174,15 @@ class TestControllerBudgetDecision:
     def test_budget_stop_extends_and_keeps_running(self, tmp_path, monkeypatch):
         spec_path = self._unreachable_spec(tmp_path)
         spec = CampaignSpec.load(spec_path)
+        # M32: pin the deterministic rule table -- a live endpoint on the
+        # test box would otherwise make the grant LLM-nondeterministic.
+        from onit.research.critic import NullCritic
+
         ctrl = CampaignController(
             spec, tmp_path / "camp",
             train_fn=lambda w, c: 0.01,
             bench_fn=lambda w, c: 0.42,
+            critic=NullCritic(spec),
         )
         assert ctrl._on_budget_stop("budget: max_iterations=2 reached", deadline=None) is True
         assert ctrl.spec.budget.max_iterations == 2 + BUDGET_EXTENSION_GRANT
@@ -194,10 +199,14 @@ class TestControllerBudgetDecision:
         spec_path = self._unreachable_spec(tmp_path)
         spec = CampaignSpec.load(spec_path)
         root = tmp_path / "camp"
+        # M32: deterministic critic -- see test_budget_stop above.
+        from onit.research.critic import NullCritic
+
         ctrl = CampaignController(
             spec, root,
             train_fn=lambda w, c: 0.01,
             bench_fn=lambda w, c: 0.42,
+            critic=NullCritic(spec),
         )
         ctrl._on_budget_stop("budget: max_iterations=2 reached", deadline=None)
         # A fresh controller (resume) sees the persisted extension count
@@ -269,10 +278,15 @@ class TestControllerBudgetDecision:
         spec_path = self._unreachable_spec(tmp_path)
         spec = CampaignSpec.load(spec_path)
         root = tmp_path / "camp"
+        # M32: deterministic critic -- the plan text must not depend on the
+        # live endpoint's wording.
+        from onit.research.critic import NullCritic
+
         ctrl = CampaignController(
             spec, root,
             train_fn=lambda w, c: 0.01,
             bench_fn=lambda w, c: 0.42,
+            critic=NullCritic(spec),
         )
         ctrl._on_budget_stop("budget: max_iterations=2 reached", deadline=None)
         plan = (root / "PLAN.md").read_text()

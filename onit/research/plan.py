@@ -171,6 +171,65 @@ def write_plan(root: Path, spec: Any, state: Any) -> Path:
     return path
 
 
+# M32: the markers render_comprehensive_plan bounds the living section with.
+PROGRESS_START = "<!-- progress:start -->"
+PROGRESS_END = "<!-- progress:end -->"
+
+
+def _progress_block(state: Any, spec: Any) -> list[str]:
+    """The measured progress section, rebuilt from the campaign state."""
+    st = state.data if hasattr(state, "data") else state
+    best = st.get("best") or {}
+    iters = st.get("iterations") or []
+    lines = [
+        f"- status: **{st.get('status', 'running')}**"
+        + (f" -- {st.get('reason')}" if st.get("reason") else ""),
+        f"- iteration: {st.get('iteration_counter', 0)}"
+        + (f" / {getattr(getattr(spec, 'budget', None), 'max_iterations', None) or '-'}"),
+        f"- best: {_fmt_score(getattr(spec, 'metric', 'metric'), best)}",
+        f"- spend: {st.get('spend', {})}",
+    ]
+    # The last experiments, newest first, capped so the contract stays a
+    # summary: full rows live in the report and the journal.
+    recent = [it for it in reversed(iters) if it.get("n") is not None][:5]
+    if recent:
+        lines += ["", "| iter | score | status |", "| --- | --- | --- |"]
+        for it in recent:
+            score = it.get("score")
+            score_s = "-" if score is None else f"{score:.4f}" if isinstance(score, float) else str(score)
+            lines.append(
+                f"| {it.get('n')} | {score_s} | {it.get('status', 'ok')} |"
+            )
+    return lines
+
+
+def update_plan_progress(root: Path, spec: Any, state: Any) -> tuple[Path, bool]:
+    """Replace the bounded progress section of PLAN.md; keep the rest.
+
+    The binding contract: the reviewed strategy and references are never
+    rewritten by the loop; the progress block is replaced every iteration
+    with the measured state.  Returns (path, updated); ``updated`` is False
+    when PLAN.md carries no markers (an older plan) or the text is
+    unchanged.
+    """
+    path = root / "PLAN.md"
+    if not path.exists():
+        return path, False
+    text = path.read_text()
+    if PROGRESS_START not in text or PROGRESS_END not in text:
+        return path, False
+    head, rest = text.split(PROGRESS_START, 1)
+    _, tail = rest.split(PROGRESS_END, 1)
+    block = "\n".join(
+        [PROGRESS_START] + _progress_block(state, spec) + [PROGRESS_END]
+    )
+    new_text = head.rstrip("\n") + "\n\n" + block + tail
+    if new_text == text:
+        return path, False
+    path.write_text(new_text)
+    return path, True
+
+
 def push_to_git(root: Path, files: list[str]) -> str:
     """Best-effort git add/commit/push of the plan inside ``root``.
 
