@@ -59,7 +59,7 @@ _SCHEMA_HINT = """Reply with ONLY a JSON object, no prose outside it:
              "checkpoints": ["<measurable checkpoint>"], "fallback": "<what to do if it fails>"}]}"""
 
 _SURVEY_SCHEMA_HINT = """Reply with ONLY a JSON object, no prose outside it:
-{"summary": "<what the literature says about this class of problem, in 3-6 sentences, citing [1] [2] ...>",
+{"summary": "<a multi-paragraph literature review of this problem class, organized by theme, comparing the systems and citing [1] [2] ... throughout>",
  "sota": [{"name": "<system>", "params": "<number or 'unknown'>", "score": <number or null>,
            "metric": "<MOS|UTMOS|WER|...>", "source": "<url from the excerpts>",
            "note": "<what it demonstrates, one sentence>"}],
@@ -94,9 +94,13 @@ def _survey_messages(brief_text: str, corpus_text: str) -> list[dict[str, str]]:
     system = (
         "You are the research lead of an autonomous ML research campaign, "
         "writing the literature-review section of the campaign's research "
-        "report. Ground every claim in the numbered excerpts. Cite by "
-        "number, like [1]. Never invent a number, a system name or a URL: "
-        "if the excerpts do not support a claim, say so plainly."
+        "report. This must read like a real review of prior work, not a "
+        "paragraph of headlines: organize it by theme (e.g. model "
+        "architectures, training recipes, data pipelines, efficiency "
+        "techniques), compare the systems against each other, and state "
+        "what remains open. Ground every claim in the numbered excerpts and "
+        "cite by number, like [1]. Never invent a number, a system name or "
+        "a URL: if the excerpts do not support a claim, say so plainly."
     )
     user = f"""Campaign brief:
 {brief_text.strip()}
@@ -145,7 +149,12 @@ def _planning_messages(brief_text: str, survey_json: dict[str, Any], analysis: d
         "fallback. A stage that says 'improve the model' is not a plan; a "
         "stage that says 'train the baseline config, accept if the metric "
         "measures within X of the cited baseline, else shrink to fit the "
-        "constraints' is. Ground the levers in the literature."
+        "constraints' is. Ground the levers in the literature and cite the "
+        "stages' sources by number, like [1]. The stage sequence must cover "
+        "the WHOLE brief end to end -- data preparation, baseline, "
+        "improvement cycles, evaluation against the cited SOTA, and "
+        "delivery -- with each step concrete enough that an engineer could "
+        "execute it without asking what you meant."
     )
     user = f"""Campaign brief:
 {brief_text.strip()}
@@ -242,14 +251,14 @@ def research_queries(brief_text: str, spec: Any) -> list[str]:
         keys = ", ".join(sorted(constraints))[:120]
         queries.append(f"efficient {task or 'model'} design {keys} literature")
     queries.append(brief_text.strip().replace("\n", " ")[:200])
-    # Dedupe, keep order, cap at four: four searches is a real survey and
-    # still a bounded one.
+    # Dedupe, keep order, cap at six: M29 deepened the corpus -- six
+    # searches x 8 hits is ~48 excerpts, enough for a themed review.
     seen: set[str] = set()
     unique = [q for q in queries if q.strip() and not (q in seen or seen.add(q))]
-    return unique[:4]
+    return unique[:6]
 
 
-def web_research(queries: list[str], *, timeout: float = 20.0, per_query: int = 5) -> dict[str, Any]:
+def web_research(queries: list[str], *, timeout: float = 20.0, per_query: int = 8) -> dict[str, Any]:
     """Run the queries through the search stack; return the raw corpus.
 
     The search needs no LLM: an offline campaign still gets literature.
@@ -285,8 +294,13 @@ def web_research(queries: list[str], *, timeout: float = 20.0, per_query: int = 
     return {"results": results, "errors": errors, "queries": queries}
 
 
-def corpus_text(research: dict[str, Any], max_chars: int = 16000) -> list[str]:
-    """The numbered-excerpt block the survey pass reads."""
+def corpus_text(research: dict[str, Any], max_chars: int = 24000) -> list[str]:
+    """The numbered-excerpt block the survey pass reads.
+
+    M29: the numbering here IS the citation numbering -- ``sources()`` turns
+    the same list into the References section, so a ``[3]`` in the prose
+    resolves to reference 3.  Never renumber one without the other.
+    """
     lines: list[str] = []
     used = 0
     for i, hit in enumerate(research.get("results") or [], 1):
@@ -295,6 +309,42 @@ def corpus_text(research: dict[str, Any], max_chars: int = 16000) -> list[str]:
             break
         lines.append(line)
         used += len(line)
+    return lines
+
+
+def sources(research: dict[str, Any]) -> list[dict[str, str]]:
+    """The reference list matching the excerpt numbering (M29).
+
+    One entry per excerpt in ``corpus_text`` order: ``{n, title, url}``.
+    A citation ``[n]`` in the survey or plan prose resolves to entry ``n``.
+    """
+    out: list[dict[str, str]] = []
+    for i, hit in enumerate(research.get("results") or [], 1):
+        out.append(
+            {
+                "n": i,
+                "title": str(hit.get("title") or "untitled")[:200],
+                "url": str(hit.get("url") or ""),
+            }
+        )
+    return out
+
+
+def _render_references(sources_list: list[dict[str, Any]] | None) -> list[str]:
+    """The ``## References`` block shared by RESEARCH.md and PLAN.md (M29).
+
+    A citation ``[n]`` in either document resolves to entry ``n`` here.
+    Skips when there are no sources: an offline campaign has nothing to
+    reference and says so in Provenance instead of faking a bibliography.
+    """
+    if not sources_list:
+        return []
+    lines = ["## References", ""]
+    for src in sources_list:
+        title = str(src.get("title") or "untitled").replace("\n", " ")
+        url = str(src.get("url") or "")
+        lines.append(f"- [{src.get('n')}] {title}" + (f" -- {url}" if url else ""))
+    lines.append("")
     return lines
 
 
@@ -360,20 +410,75 @@ class Planner:
         spec: Any,
         ask: Callable[[list], Awaitable[str]] | None = None,
         root: Any = None,
+        progress: Callable[[dict], None] | None = None,
     ) -> None:
         self.spec = spec
         self.ask = ask
         self.root = root
+        self.progress = progress
+        # M29: one event loop for the whole planning phase.  asyncio.run per
+        # pass closed the loop after pass 1 and the critic's cached HTTP
+        # client died with it -- pass 2+ failed with "Event loop is closed"
+        # and the plan degraded to survey-only.  A single live loop keeps
+        # the client valid across passes.
+        self._loop: asyncio.AbstractEventLoop | None = None
         self.last_error: str | None = None
         self.errors: list[str] = []
 
+    def _emit(self, event: str, **fields: Any) -> None:
+        """One progress event per planner pass (M29): visible, never fatal."""
+        if self.progress is None:
+            return
+        try:
+            self.progress({"event": event, **fields})
+        except Exception:  # noqa: BLE001 -- progress must not break the plan
+            pass
+
     # -- the passes ----------------------------------------------------------
     def _ask(self, messages: list[dict[str, str]], label: str) -> dict[str, Any] | None:
-        """One LLM pass; failure is recorded, never raised."""
+        """One LLM pass; failure is recorded, never raised.
+
+        asyncio.run-per-pass closed the loop after pass 1 and the critic's
+        cached HTTP client died with it -- pass 2+ failed with "Event loop
+        is closed" and the plan degraded to survey-only (the exact shallow
+        symptom of the tts-loop run).  Every pass now runs on one loop the
+        Planner owns.  A loop already running in this thread is honored by
+        scheduling the ask on it via a task -- it must not be blocked.
+        """
         if self.ask is None:
             return None
         try:
-            text = asyncio.run(self.ask(messages))
+            coro = self.ask(messages)
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is not None and running.is_running():
+                # Called from inside a live loop: do not block it -- run the
+                # ask on the planner's own loop via a helper thread.
+                import threading
+
+                if self._loop is None or self._loop.is_closed():
+                    self._loop = asyncio.new_event_loop()
+                done = threading.Event()
+                result_box: dict[str, str] = {}
+
+                def _drive() -> None:
+                    try:
+                        result_box["text"] = self._loop.run_until_complete(coro)
+                    finally:
+                        done.set()
+
+                thread = threading.Thread(target=_drive)
+                thread.start()
+                thread.join(600)
+                if not done.is_set() or "text" not in result_box:
+                    raise TimeoutError(f"{label}: ask timed out")
+                text = result_box["text"]
+            else:
+                if self._loop is None or self._loop.is_closed():
+                    self._loop = asyncio.new_event_loop()
+                text = self._loop.run_until_complete(coro)
         except Exception as exc:  # noqa: BLE001 -- offline must not stall
             self.errors.append(f"{label}: ask failed: {exc}")
             return None
@@ -393,16 +498,27 @@ class Planner:
         done: list[str] = []
 
         # Pass 0: the web corpus (no LLM needed).
+        self._emit("plan_research", stage="web", queries=0, results=0)
         queries = research_queries(brief_text, self.spec)
         research = web_research(queries)
         self.errors.extend(research.get("errors") or [])
         excerpts = corpus_text(research)
+        self._emit(
+            "plan_research",
+            stage="web",
+            queries=len(queries),
+            results=len(research.get("results") or []),
+        )
+        # M29: the reference list -- the excerpt numbering IS the citation
+        # numbering, so a [3] in the prose resolves to reference 3.
+        sources_list = sources(research)[: len(excerpts)]
         done.append("web_research" if excerpts else "web_research_empty")
 
         # Pass 1: the literature survey.
         survey = None
         if excerpts:
             corpus_block = "\n\n".join(excerpts)
+            self._emit("plan_research", stage="survey")
             survey = self._ask(_survey_messages(brief_text, corpus_block), "survey")
             if survey is not None:
                 done.append("survey")
@@ -412,6 +528,7 @@ class Planner:
         analysis = None
         survey_json = survey if isinstance(survey, dict) else {}
         if survey_json or excerpts:
+            self._emit("plan_research", stage="analysis")
             analysis = self._ask(_analysis_messages(brief_text, survey_json), "analysis")
             if analysis is not None:
                 done.append("analysis")
@@ -419,6 +536,7 @@ class Planner:
         # Pass 3: the staged plan (needs the analysis; degrades to brief-only).
         plan = None
         if analysis is not None:
+            self._emit("plan_research", stage="planning")
             plan = self._ask(
                 _planning_messages(brief_text, survey_json, analysis), "planning"
             )
@@ -429,6 +547,7 @@ class Planner:
         critique = None
         draft = {"survey": survey_json, "analysis": analysis, "plan": plan}
         if plan is not None:
+            self._emit("plan_research", stage="critique")
             critique = self._ask(_critique_messages(brief_text, draft), "critique")
             if critique is not None:
                 done.append("critique")
@@ -462,6 +581,9 @@ class Planner:
         data["web_queries"] = queries
         data["critique"] = critique if isinstance(critique, dict) else None
         data["survey"] = survey_json if isinstance(survey, dict) else None
+        # M29: the numbered references -- both rendered documents resolve
+        # their [n] citations against this one list.
+        data["sources"] = sources_list
         data["planner_errors"] = self.errors
         data["planner_error"] = self.errors[0] if self.errors else self.last_error
         if not data["llm_used"]:
@@ -566,6 +688,8 @@ def render_research(plan: dict[str, Any], spec: Any) -> str:
         lines.append(f"- error: {err}")
     if not passes:
         lines.append("- (nothing ran: neither the LLM nor the web was reachable)")
+    # M29: References -- every [n] cited above resolves to entry n here.
+    lines += _render_references(plan.get("sources"))
     return "\n".join(lines) + "\n"
 
 
@@ -625,6 +749,8 @@ def render_comprehensive_plan(plan: dict[str, Any], spec: Any) -> str:
             if items:
                 lines += ["", f"{title}:", ""]
                 lines += [f"- {i}" for i in items if str(i).strip()]
+    # M29: References -- the plan's [n] citations resolve to entry n here.
+    lines += _render_references(plan.get("sources"))
     lines += [
         "",
         f"_(planner: {'LLM' if plan.get('llm_used') else 'offline fallback'}"

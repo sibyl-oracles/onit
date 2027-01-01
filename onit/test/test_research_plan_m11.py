@@ -103,7 +103,13 @@ class TestPlateauPivot:
 
     def test_pivot_demotes_rotation(self, tmp_path):
         c = self._flat_campaign(tmp_path, pivot=True, iters=8)
-        before = [v for v, *_ in c.critic.rotation]
+        # M29: the lever table lives on the NullCritic -- the LLM critic's
+        # own, or its deterministic fallback when an endpoint is reachable.
+        table = getattr(c.critic, "rotation", None) or getattr(
+            getattr(c.critic, "fallback", None), "rotation", None
+        )
+        assert table, "campaign must run with a lever table"
+        before = [v for v, *_ in table]
         c.run(max_wall_s=120)
         events = [e for e in c.state.journal_entries() if e["event"] == "rotation_demoted"]
         assert events, "pivot must journal a lever demotion"

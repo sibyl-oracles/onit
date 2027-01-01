@@ -287,18 +287,25 @@ class CampaignController:
         """After a plateau, push the exhausted levers to the back of the
         critic's rotation so the next hypotheses explore fresh axes.
 
-        Only rotates the deterministic NullCritic; an injected critic owns
-        its own strategy and is left alone.
+        Rotates the deterministic lever table: the NullCritic's own, or the
+        fallback table inside an LLMCritic (the LLM reasons over the
+        history; the lever table stays deterministic beneath it).  An
+        injected critic with neither is left alone.
         """
         rot = getattr(self.critic, "rotation", None)
+        if not rot and getattr(self.critic, "fallback", None) is not None:
+            rot = getattr(self.critic.fallback, "rotation", None)
+            target = self.critic.fallback
+        else:
+            target = self.critic
         if not rot:
             return
         n = max(1, self.spec.stop.plateau_window)
-        self.critic.rotation = list(rot[n:]) + list(rot[:n])
+        target.rotation = list(rot[n:]) + list(rot[:n])
         self.state.journal(
             "rotation_demoted",
             demoted=[v for v, *_ in (list(rot[n:]) or [])],
-            rotation=[v for v, *_ in self.critic.rotation],
+            rotation=[v for v, *_ in target.rotation],
         )
 
     # -- M11/M20: the living plan --------------------------------------------
@@ -517,13 +524,28 @@ class CampaignController:
         from onit.research.planner import Planner, publish
 
         ask = getattr(self.critic, "ask", None)
-        planner = Planner(self.spec, ask=ask, root=self.root)
+        # M29: the planner's passes stream through the same progress sink as
+        # the iteration events -- the user watches the research happen.
+        planner = Planner(self.spec, ask=ask, root=self.root, progress=self._emit)
         plan = planner.run()
+        self._emit(
+            "plan_summary",
+            llm_used=plan.get("llm_used", False),
+            passes=plan.get("passes") or [],
+            web_results=plan.get("web_results", 0),
+            web_queries=plan.get("web_queries") or [],
+            stages=len(plan.get("stages") or []),
+            references=len(plan.get("sources") or []),
+            errors=plan.get("planner_errors") or [],
+        )
         st.journal(
             "plan_phase",
             llm_used=plan.get("llm_used", False),
             error=plan.get("planner_error"),
             stages=len(plan.get("stages") or []),
+            passes=plan.get("passes") or [],
+            web_results=plan.get("web_results", 0),
+            web_queries=plan.get("web_queries") or [],
         )
         st.set_phase("plan")
         self._emit("phase", phase="plan")

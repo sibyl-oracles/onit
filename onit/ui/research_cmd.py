@@ -187,6 +187,56 @@ def _fmt_status(state: dict) -> str:
     return "\n".join(lines)
 
 
+def _plan_completion_summary(root: Path) -> str:
+    """The detailed summary printed when a plan-only campaign finishes (M29).
+
+    Reads the state and the two artifacts rather than replaying events, so
+    it stays true after a resume: what was researched, how many excerpts
+    and references the plan rests on, how many stages, where it published.
+    """
+    lines = ["research: campaign complete -- summary"]
+    try:
+        import json as _json
+
+        state = _json.loads((root / "state.json").read_text())
+    except Exception:  # noqa: BLE001 -- summary is best-effort
+        state = {}
+    phase = state.get("phase") or "?"
+    status = state.get("status") or "?"
+    lines.append(f"  status: {status} (phase: {phase})")
+    passes: list = []
+    refs = stages = excerpts = 0
+    repo = push = None
+    for e in state.get("journal") or []:
+        ev = e.get("event")
+        if ev == "plan_phase":
+            passes = e.get("passes") or []
+            excerpts = e.get("web_results") or 0
+        elif ev == "plan_published":
+            r = e.get("result") or e
+            repo = r.get("repo") or r.get("remote")
+            push = r.get("push")
+        elif ev == "plan_summary":
+            refs = e.get("references") or 0
+            stages = e.get("stages") or 0
+    lines.append(
+        f"  research: {excerpts} excerpts gathered; passes run:"
+        f" {', '.join(str(p) for p in passes) or 'none'}"
+    )
+    lines.append(f"  plan: {stages} stages, {refs} numbered references")
+    for name in ("RESEARCH.md", "PLAN.md"):
+        f = root / name
+        if f.exists():
+            lines.append(f"  artifact: {root / name} ({f.stat().st_size} bytes)")
+    if push or repo:
+        lines.append(f"  published: {repo or 'remote'} -- {push}")
+    lines.append(
+        "  next: review RESEARCH.md/PLAN.md;"
+        " extend the spec's phases to enable iterating"
+    )
+    return "\n".join(lines)
+
+
 def _progress_line(event: dict) -> str | None:
     """One text-UI line for a controller progress event, or None to skip.
 
@@ -242,6 +292,23 @@ def _progress_line(event: dict) -> str | None:
         return f"research: phase {event.get('phase')}"
     if ev == "plan_push":
         return f"research: plan push -- {event.get('result')}"
+    if ev == "plan_research":
+        # M29: the planner's passes stream as they run, like tool calls do.
+        stage = event.get("stage") or "?"
+        if stage == "web":
+            return (
+                f"research: literature search -- {event.get('results', 0)} excerpts"
+                f" from {event.get('queries', 0)} queries"
+            )
+        return f"research: pass {stage} -- running"
+    if ev == "plan_summary":
+        # M29: one honest line about what the research phase produced.
+        return (
+            f"research: plan draft -- {event.get('stages', 0)} stages,"
+            f" {event.get('references', 0)} references,"
+            f" {event.get('web_results', 0)} excerpts"
+            f" (passes: {', '.join(event.get('passes') or []) or 'none'})"
+        )
     if ev == "plan_published":
         r = event.get("result") or {}
         where = r.get("repo") or r.get("remote") or "campaign root"
@@ -471,13 +538,20 @@ async def cmd_research(agent, arg: str) -> str:
 
         def _done(fut) -> None:
             # Surface a crashed loop in the UI; a cancelled one is the user
-            # stopping it and needs no message.
+            # stopping it and needs no message.  M29: a finished plan-only
+            # campaign ends with a detailed summary, not silence.
             if fut.cancelled():
                 return
             exc = fut.exception()
             if exc is not None and chat_ui is not None:
                 try:
                     chat_ui.notice(f"research: loop crashed -- {exc}", level="error")
+                except Exception:
+                    pass
+                return
+            if chat_ui is not None:
+                try:
+                    chat_ui.notice(_plan_completion_summary(spec_path.parent), level="info")
                 except Exception:
                     pass
 

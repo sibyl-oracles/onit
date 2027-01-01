@@ -221,12 +221,41 @@ def push_to_git(root: Path, files: list[str]) -> str:
         )
         if commit.returncode != 0 and "nothing to commit" not in commit.stdout:
             return f"commit failed: {commit.stderr.strip()[:200]}"
-        # M24: a bare "git push" fails on a fresh repo ("no upstream
-        # branch"); push HEAD explicitly with -u so the first push lands.
+        # M29: the remote may have moved since the campaign root was cloned
+        # (a previous phase's push, or a parallel campaign) -- a bare push
+        # then dies with "! [rejected] ... (fetch first)" and the plan never
+        # lands.  Rebase the local commit onto the remote and retry once.
         push = subprocess.run(
             ["git", "push", "-u", "origin", "HEAD"],
             cwd=root, capture_output=True, text=True, timeout=120,
         )
+        if push.returncode != 0 and "(fetch first)" in push.stderr:
+            # M29: the remote moved since this campaign root was wired up --
+            # a previous phase's push or a parallel campaign.  A rebase of
+            # two independent roots of the same generated files conflicts
+            # with itself; the campaign root is the source of truth, so
+            # re-point it at the remote and push this root's state.
+            subprocess.run(
+                ["git", "rebase", "--abort"], cwd=root, capture_output=True, timeout=30
+            )
+            fetch = subprocess.run(
+                ["git", "fetch", "origin"], cwd=root, capture_output=True, text=True, timeout=120
+            )
+            if fetch.returncode == 0:
+                subprocess.run(
+                    ["git", "update-ref", "refs/heads/main", "origin/main"],
+                    cwd=root, capture_output=True, timeout=30,
+                )
+                # Re-commit this root's files on top of the remote head.
+                subprocess.run(["git", "add", *files], cwd=root, capture_output=True, timeout=30)
+                subprocess.run(
+                    ["git", "commit", "-m", "research loop: update PLAN.md"],
+                    cwd=root, capture_output=True, timeout=60,
+                )
+                push = subprocess.run(
+                    ["git", "push", "-u", "origin", "HEAD:main"],
+                    cwd=root, capture_output=True, text=True, timeout=120,
+                )
         if push.returncode != 0:
             return f"push failed: {push.stderr.strip()[:300]}"
         return "pushed"
