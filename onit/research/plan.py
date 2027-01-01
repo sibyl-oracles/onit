@@ -187,6 +187,30 @@ def push_to_git(root: Path, files: list[str]) -> str:
         )
         if inside.returncode != 0 or inside.stdout.strip() != "true":
             return "not a git repo; push skipped"
+        # M24: a fresh campaign root has no git identity, so the first
+        # commit dies with "Please tell me who you are" and the plan never
+        # lands.  Fall back to the parent repo's identity, then a fixed one.
+        cfg = subprocess.run(
+            ["git", "config", "user.email"], cwd=root, capture_output=True, text=True, timeout=30
+        )
+        if cfg.returncode != 0 or not cfg.stdout.strip():
+            parent_email = subprocess.run(
+                ["git", "config", "user.email"],
+                capture_output=True, text=True, timeout=30,
+            )
+            email = (parent_email.stdout or "").strip() or "research-loop@onit.local"
+            name_out = subprocess.run(
+                ["git", "config", "user.name"], capture_output=True, text=True, timeout=30
+            )
+            name = (name_out.stdout or "").strip() or "OnIt research loop"
+            subprocess.run(
+                ["git", "config", "user.email", email],
+                cwd=root, capture_output=True, timeout=30,
+            )
+            subprocess.run(
+                ["git", "config", "user.name", name],
+                cwd=root, capture_output=True, timeout=30,
+            )
         subprocess.run(["git", "add", *files], cwd=root, capture_output=True, timeout=30)
         commit = subprocess.run(
             ["git", "commit", "-m", "research loop: update PLAN.md"],
@@ -197,11 +221,14 @@ def push_to_git(root: Path, files: list[str]) -> str:
         )
         if commit.returncode != 0 and "nothing to commit" not in commit.stdout:
             return f"commit failed: {commit.stderr.strip()[:200]}"
+        # M24: a bare "git push" fails on a fresh repo ("no upstream
+        # branch"); push HEAD explicitly with -u so the first push lands.
         push = subprocess.run(
-            ["git", "push"], cwd=root, capture_output=True, text=True, timeout=120
+            ["git", "push", "-u", "origin", "HEAD"],
+            cwd=root, capture_output=True, text=True, timeout=120,
         )
         if push.returncode != 0:
-            return f"push failed: {push.stderr.strip()[:200]}"
+            return f"push failed: {push.stderr.strip()[:300]}"
         return "pushed"
     except Exception as exc:  # noqa: BLE001 — plan push is best-effort
         return f"push error: {exc}"
@@ -246,18 +273,22 @@ def ensure_repo_remote(root: Path, repo: str, *, private: bool = True) -> str:
     owner_name = repo.strip().rstrip("/")
     clone_url = f"https://github.com/{owner_name}.git"
 
-    exists = True
+    # M24: the old code set ``exists = True`` on the failure branch too, so
+    # when the GET 404s and the create also fails (bad id, no token scope,
+    # repo owned by someone else), the function fell through and wired the
+    # remote anyway -- every later push then died with "Repository not
+    # found" and the error was buried in the journal.  A failed create is
+    # now a hard error, surfaced to the user.
     try:
         _gh_api(f"/repos/{owner_name}")
     except Exception:
         owner, _, name = owner_name.partition("/")
         if not name:
-            return f"bad repo id '{owner_name}'; remote not set"
+            raise RuntimeError(f"bad repo id '{owner_name}' (want owner/name)") from None
         try:
             _gh_api("/user/repos", method="POST", body={"name": name, "private": private})
         except Exception as exc:  # noqa: BLE001
-            return f"repo create failed: {exc}"
-        exists = True
+            raise RuntimeError(f"repo create failed for {owner_name}: {exc}") from exc
 
     remotes = subprocess.run(
         ["git", "remote"], cwd=root, capture_output=True, text=True, timeout=30

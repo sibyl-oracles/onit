@@ -400,6 +400,33 @@ class CampaignController:
                 )
         else:
             lines.append("_No iterations recorded yet._")
+        # M24: the plan-publish result (RESEARCH.md/PLAN.md, git push) used
+        # to live only in the journal; a failed push was invisible to the
+        # user.  Surface it -- publish failures are the plan-only campaign's
+        # whole deliverable failing, so they must be loud.
+        publish_ev = None
+        for entry in reversed(self.state.journal_entries()):
+            if entry.get("event") == "plan_published":
+                publish_ev = entry
+                break
+        if publish_ev is not None:
+            push_res = publish_ev.get("push", "skipped")
+            lines += [
+                "",
+                "## Plan publication",
+                "",
+                f"- research: `{publish_ev.get('research', '-')}`",
+                f"- plan: `{publish_ev.get('plan', '-')}`",
+                f"- push: **{push_res}**",
+            ]
+            if push_res != "pushed":
+                lines += [
+                    "",
+                    "_The plan did NOT reach the repository. Fix the cause"
+                    " above (remote, credentials, repo id) and rerun"
+                    " `\\research resume` -- a plan-only campaign's"
+                    " deliverable is the pushed plan._",
+                ]
         lines += [
             "",
             "## Proxy-metric caveat",
@@ -517,6 +544,7 @@ class CampaignController:
             " yet.",
         )
         self._emit("stop", status="planned", reason=st.data.get("reason", ""))
+        self.write_report()
         return st.data
 
     # -- M21: the budget is a strategy decision -----------------------------

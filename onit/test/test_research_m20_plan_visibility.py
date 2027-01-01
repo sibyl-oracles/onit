@@ -153,18 +153,19 @@ def test_ensure_repo_remote_is_idempotent(tmp_path: Path) -> None:
     assert again == "remote ok"
 
 
-def test_ensure_repo_remote_no_token_reports_not_crashes(tmp_path: Path) -> None:
+def test_ensure_repo_remote_no_token_fails_loudly(tmp_path: Path) -> None:
     import subprocess
 
     subprocess.run(["git", "init"], cwd=tmp_path, capture_output=True)
     env = {"GITHUB_TOKEN": ""}
     with mock.patch.dict("os.environ", env, clear=False):
-        try:
-            result = ensure_repo_remote(tmp_path, "owner/r2")
-            # no token -> repo create path fails; must not raise
-            assert isinstance(result, str)
-        except RuntimeError:
-            pytest.fail("missing token must be reported, not raised through")
+        # M24: a missing token must fail LOUDLY, not silently wire a broken
+        # remote that makes every later push die with "Repository not
+        # found".  The old contract (return a string, never raise) is the
+        # bug the user hit: the plan never reached the repo and nothing
+        # said why.
+        with pytest.raises(RuntimeError, match="GITHUB_TOKEN"):
+            ensure_repo_remote(tmp_path, "owner/r2")
 
 
 def test_ensure_repo_remote_creates_missing_repo(tmp_path: Path) -> None:
