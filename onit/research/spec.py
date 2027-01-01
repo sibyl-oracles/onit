@@ -62,6 +62,10 @@ class PlanConfig:
 
     push_to_git: bool = True
     repo: str | None = None
+    # M28: when the brief named a repo that could not be resolved (bare name
+    # + no token), the parser records why here; publish turns it into a
+    # loud failure instead of a silent "push: skipped".
+    repo_error: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "PlanConfig":
@@ -69,6 +73,7 @@ class PlanConfig:
         return cls(
             push_to_git=bool(data.get("push_to_git", True)),
             repo=data.get("repo") or None,
+            repo_error=data.get("repo_error") or None,
         )
 
 

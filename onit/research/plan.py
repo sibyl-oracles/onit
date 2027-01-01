@@ -257,18 +257,60 @@ def ensure_repo_remote(root: Path, repo: str, *, private: bool = True) -> str:
         subprocess.run(["git", "init"], cwd=root, capture_output=True, timeout=60)
 
     def _gh_api(path: str, method: str = "GET", body: dict | None = None) -> dict:
-        tok = os.environ.get("GITHUB_TOKEN")
+        # The token can arrive three ways: exported as GITHUB_TOKEN, stored
+        # in the OS keychain by `onit setup` / the app's Keys tab, or held by
+        # git's own credential helper.  M28: the keychain copy can go stale
+        # (401 "Bad credentials") while git keeps working -- so when both
+        # env and keychain fail the API call, fall back to the credential
+        # helper's token before giving up.
+        def _token():
+            tok = os.environ.get("GITHUB_TOKEN")
+            if not tok:
+                try:
+                    from onit.setup import get_secret
+
+                    tok = get_secret("github_token") or ""
+                except Exception:  # noqa: BLE001 - keyring absence is not fatal
+                    tok = ""
+            return tok or ""
+
+        tok = _token()
         if not tok:
-            raise RuntimeError("GITHUB_TOKEN not set; cannot talk to GitHub")
+            raise RuntimeError(
+                "GITHUB_TOKEN not set and no github_token in the OS keychain "
+                "(run 'onit setup' or export GITHUB_TOKEN)"
+            )
         req = urllib.request.Request(
             f"https://api.github.com{path}",
             method=method,
             data=json.dumps(body).encode() if body else None,
             headers={"Authorization": f"token {tok}", "Accept": "application/vnd.github+json"},
         )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            payload = resp.read() or b"{}"
-        return json.loads(payload)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                payload = resp.read() or b"{}"
+            return json.loads(payload)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401:
+                # keychain token stale: try git's credential helper before
+                # failing the whole publish.
+                from onit.research.brief import _git_credential_token
+
+                alt = _git_credential_token()
+                if alt and alt != tok:
+                    req = urllib.request.Request(
+                        f"https://api.github.com{path}",
+                        method=method,
+                        data=json.dumps(body).encode() if body else None,
+                        headers={
+                            "Authorization": f"token {alt}",
+                            "Accept": "application/vnd.github+json",
+                        },
+                    )
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        payload = resp.read() or b"{}"
+                    return json.loads(payload)
+            raise
 
     owner_name = repo.strip().rstrip("/")
     clone_url = f"https://github.com/{owner_name}.git"

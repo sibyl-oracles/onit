@@ -171,15 +171,128 @@ def _repo_from_brief(text: str) -> dict[str, Any]:
     Recognizes ``private repo named <owner>/<name>`` (and ``repo named``,
     ``repository named``) so M20 can wire the campaign root's PLAN.md to
     that remote instead of letting the plan die inside the campaign dir.
+    M28: a bare name is also accepted -- ``create a private github repo
+    tts-loop`` -- because that is how people actually write briefs.  A bare
+    name (no ``owner/``) is resolved against the authenticated GitHub user
+    via ``GET /user``; when that probe fails (no token / offline), the bare
+    name is rejected loudly here instead of publishing nowhere with
+    ``push: skipped``.
     """
     m = re.search(
         r"(?:private\s+)?(?:repo(?:sitory)?\s+named\s+)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)",
         text,
         re.IGNORECASE,
     )
-    if not m:
+    if m:
+        return {"repo": m.group(1).strip().rstrip(".")}
+    # M28: bare-repo phrasings -- "create a private github repo tts-loop",
+    # "create private repo named tts-loop", "github repo <name>".  And the
+    # terse form the tts-loop brief actually used, with no "repo" keyword
+    # at all: "create private github tts-loop".
+    m = re.search(
+        r"(?:private\s+)?(?:github\s+)?repo(?:sitory)?\s+"
+        r"(?:named\s+)?([A-Za-z0-9_.-]+)(?:\s|$)",
+        text,
+        re.IGNORECASE,
+    )
+    name = None
+    if m and m.group(1).lower() not in _REPO_STOPWORDS:
+        name = m.group(1)
+    if name is None:
+        m = re.search(
+            r"(?:create|make|new)\s+(?:a\s+)?(?:private\s+)?github\s+"
+            r"([A-Za-z0-9_.-]+)",
+            text,
+            re.IGNORECASE,
+        )
+        if m and m.group(1).lower() not in _REPO_STOPWORDS:
+            name = m.group(1)
+    if name is None:
         return {}
-    return {"repo": m.group(1).strip().rstrip(".")}
+    return _resolve_repo_name(name.strip().rstrip("."))
+
+
+def _resolve_repo_name(name: str) -> dict[str, Any]:
+    """A bare repo name -> owner/name via the authenticated GitHub user.
+
+    M28: ``ensure_repo_remote`` requires ``owner/name``; a bare name with no
+    resolvable owner used to fall through to ``push: skipped`` -- the silent
+    failure that lost the tts-loop plan.  Unresolvable is now loud
+    (``repo_error`` travels into the spec and the campaign report).
+    """
+    if "/" in name:
+        return {"repo": name}
+    owner = _github_login()
+    if not owner:
+        return {
+            "repo": name,
+            "repo_error": (
+                f"repo '{name}' is a bare name and no GitHub token is available"
+                " to resolve the owner -- set GITHUB_TOKEN or run 'onit setup'"
+            ),
+        }
+    return {"repo": f"{owner}/{name}"}
+
+
+def _github_login() -> str:
+    """The authenticated GitHub user's login, '' when unresolvable."""
+    import os
+    import urllib.request
+
+    tok = os.environ.get("GITHUB_TOKEN")
+    if not tok:
+        try:
+            from onit.setup import get_secret
+
+            tok = get_secret("github_token") or ""
+        except Exception:  # noqa: BLE001 - keyring absence is not fatal
+            tok = ""
+    if not tok:
+        tok = _git_credential_token()
+    if not tok:
+        return ""
+    try:
+        req = urllib.request.Request(
+            "https://api.github.com/user",
+            headers={"Authorization": f"token {tok}", "Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            import json as _json
+
+            return str(_json.loads(resp.read() or b"{}").get("login") or "")
+    except Exception:  # noqa: BLE001 - offline is not fatal here
+        return ""
+
+
+def _git_credential_token() -> str:
+    """M28: the token macOS git itself uses (``git credential fill``).
+
+    The keychain copy can go stale (rotation, expiry) while git keeps
+    authenticating through its credential store -- trusting the keychain
+    alone then 401s every API call.  Asking git for the credential it
+    actually uses closes that gap.
+    """
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["git", "credential", "fill"],
+            input="protocol=https\nhost=github.com\n\n",
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        for line in out.stdout.splitlines():
+            if line.startswith("password="):
+                return line[len("password="):].strip()
+    except Exception:  # noqa: BLE001 - helper absence is not fatal
+        pass
+    return ""
+
+
+_REPO_STOPWORDS = frozenset(
+    {"named", "called", "called", "on", "in", "github", "private", "public", "new", "a", "the"}
+)
 
 
 def _goal_text(op: str, value: float, unit: str | None) -> str:

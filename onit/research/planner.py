@@ -635,8 +635,17 @@ def render_comprehensive_plan(plan: dict[str, Any], spec: Any) -> str:
     return "\n".join(lines) + "\n"
 
 
-def publish(root: Path, spec: Any, plan: dict[str, Any], *, push: bool, repo: str | None) -> dict[str, str]:
-    """Write RESEARCH.md + PLAN.md into ``root``; push both when asked."""
+def publish(
+    root: Path, spec: Any, plan: dict[str, Any], *, push: bool, repo: str | None
+) -> dict[str, str]:
+    """Write RESEARCH.md + PLAN.md into ``root``; push both when asked.
+
+    M28: a plan-only campaign whose brief named a repository must never end
+    with ``push: skipped`` -- that was the exact silent failure of the
+    tts-loop brief (bare repo name, no owner -> repo None -> skip).  When
+    push is requested and no repo can be resolved, publish reports the
+    concrete reason; the campaign's report.md carries it (M24 surfacing).
+    """
     from onit.research.plan import ensure_repo_remote, push_to_git
 
     root = Path(root)
@@ -645,10 +654,16 @@ def publish(root: Path, spec: Any, plan: dict[str, Any], *, push: bool, repo: st
     plan_path = root / "PLAN.md"
     plan_path.write_text(render_comprehensive_plan(plan, spec))
     result = {"research": str(research_path), "plan": str(plan_path), "push": "skipped"}
-    if push and repo:
-        try:
-            ensure_repo_remote(root, repo)
-            result["push"] = push_to_git(root, ["RESEARCH.md", "PLAN.md"])
-        except Exception as exc:  # noqa: BLE001 -- a push failure is not fatal
-            result["push"] = f"push error: {exc}"
+    if not push:
+        return result
+    repo_error = getattr(getattr(spec, "plan", None), "repo_error", None)
+    if not repo:
+        reason = repo_error or "no repository named in the brief/spec"
+        result["push"] = f"push failed: {reason}"
+        return result
+    try:
+        ensure_repo_remote(root, repo)
+        result["push"] = push_to_git(root, ["RESEARCH.md", "PLAN.md"])
+    except Exception as exc:  # noqa: BLE001 -- a push failure is not fatal
+        result["push"] = f"push error: {exc}"
     return result
