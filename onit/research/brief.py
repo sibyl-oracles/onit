@@ -31,7 +31,7 @@ What it recognizes:
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Callable
 
 from onit.research.spec import SpecError
 
@@ -148,7 +148,12 @@ def parse_brief(brief: str, *, campaign_id: str | None = None) -> dict[str, Any]
     }
 
 
-def parse_brief_phased(brief: str, *, campaign_id: str | None = None) -> dict[str, Any]:
+def parse_brief_phased(
+    brief: str,
+    *,
+    campaign_id: str | None = None,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
     """parse_brief + the M23 phased rollout: plan-only by default.
 
     The user asked to enable the research-loop features one at a time,
@@ -159,8 +164,42 @@ def parse_brief_phased(brief: str, *, campaign_id: str | None = None) -> dict[st
     status "planned".  The iterate phase is enabled by editing the spec
     (``phases: [research, plan, iterate]``) or by code, not by a flag the
     model can flip.
+
+    M30: ``progress`` receives one event per launch step as it happens --
+    the brief parse, the GitHub owner resolution (a network call that used
+    to run silently inside ``parse_brief``), and the spec write.  The UI
+    streams these so the launch is visible from the first second.
     """
+    if progress is not None:
+        try:
+            progress({"event": "launch", "phase": "brief"})
+        except Exception:  # noqa: BLE001 -- progress must not break the launch
+            pass
     spec = parse_brief(brief, campaign_id=campaign_id)
+    if progress is not None:
+        try:
+            progress({"event": "launch", "phase": "brief", "task": spec.get("task")})
+        except Exception:  # noqa: BLE001
+            pass
+    plan_cfg = spec.get("plan") or {}
+    repo = plan_cfg.get("repo")
+    if progress is not None and repo:
+        try:
+            if "/" in repo:
+                progress({"event": "launch", "phase": "repo_named", "repo": repo})
+            else:
+                # A bare name was already resolved inside parse_brief (the
+                # silent network call); announce what it resolved to.
+                progress(
+                    {
+                        "event": "launch",
+                        "phase": "repo_resolved",
+                        "repo": repo,
+                        "error": plan_cfg.get("repo_error"),
+                    }
+                )
+        except Exception:  # noqa: BLE001
+            pass
     spec["phases"] = ["research", "plan"]
     return spec
 

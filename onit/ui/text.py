@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from rich.console import Console, Group
 from rich.panel import Panel
 from rich.text import Text
-from rich.align import Align
+
 from rich.theme import Theme
 from rich.status import Status
 from rich.rule import Rule
@@ -595,7 +595,7 @@ class ChatUI:
         # on.  Gone the moment the last subagent returns.
         if tail := self._subagent_tail():
             stats = f"{stats} · {tail}"
-        return [Align.left(Text(stats, style="dim"))]
+        return [Text(stats, style="dim")]
 
     def _subagent_tail(self) -> str:
         """The live fan-out fragment, '' when nothing is delegated right now.
@@ -662,7 +662,7 @@ class ChatUI:
         return Group(
             header,
             Text(""),
-            Align.center(welcome, vertical="middle"),
+            welcome,
             Text(""),
             footer,
             *self._stats_group(),
@@ -1234,12 +1234,36 @@ class ChatUI:
         The log panel these events also go to is off by default, so a reply cut
         off mid-sentence, or one stitched together from two generations, would
         otherwise arrive on screen with nothing to explain it.
+
+        M31: research-loop progress arrives through here from a worker thread
+        while the prompt editor owns the terminal.  A plain console.print
+        started wherever the cursor happened to be -- mid-prompt, mid-line --
+        and the editor's next redraw wrapped the stray text into the scattered
+        layout a ``\\research start`` run showed.  Each notice now clears its
+        own line first (cursor to column 0, erase), so the line lands
+        flush-left no matter where the cursor was; the editor redraws the
+        prompt on the next keystroke.  Info notices take the same color as the
+        status line the task spinner uses (the theme's ``prompt`` style) --
+        one accent for everything the loop says, instead of dim gray.
         """
         mark, style = {
-            "warning": ("⚠", "bold yellow"),
-            "error": ("✖", "bold red"),
-        }.get(level, ("ℹ", "dim"))
-        self.console.print(f"  {mark}  {message}", style=style)
+            "warning": ("⚠ ", "bold yellow"),
+            "error": ("✖ ", "bold red"),
+        }.get(level, ("ℹ ", None))
+        if style is None:
+            style = self.theme.styles.get("prompt", "bold dark_blue")
+        # No _stdout_lock here: console.print flows through _StampedConsole,
+        # which takes that same non-reentrant lock itself -- holding it would
+        # deadlock.  The cursor/erase write below is atomic enough on its own
+        # (one flush) and only races with a repaint, never with itself.
+        try:
+            sys.stdout.write("\r\x1b[K")
+            sys.stdout.flush()
+        except Exception:
+            pass
+        # markup/highlight off: a research line carries brackets ([7]
+        # citations) that Rich would otherwise eat or recolor.
+        self.console.print(f"{mark}{message}", style=style, markup=False, highlight=False)
 
     # ── Approval prompt ────────────────────────────────────────────
 
@@ -2228,14 +2252,15 @@ class ChatUI:
         )
         header.append("║\n", style=self.theme.styles.get("prompt", "bold blue"))
         header.append("╚" + "═" * 50 + "╝", style=self.theme.styles.get("prompt", "bold blue"))
-        self.console.print(Align.center(header))
+        # M31: flush-left, like every other block the session prints.  The
+        # centered banner sat wherever the terminal width put it, which on a
+        # wide screen read as text scattered across the top of the screen.
+        self.console.print(header)
         self.console.print()
         self.console.print(
-            Align.center(
-                Text(
-                    "OnIt may produce inaccurate information. Verify important details independently.",
-                    style="bright_white",
-                )
+            Text(
+                "OnIt may produce inaccurate information. Verify important details independently.",
+                style="bright_white",
             )
         )
 
@@ -2834,12 +2859,11 @@ class ChatUI:
         while True:
             self.console.clear()
             self.console.print(self.render())
+            # M31: flush-left like the rest of the transcript.
             self.console.print(
-                Align.center(
-                    Text(
-                        "OnIt may produce inaccurate information. Verify important details independently.",
-                        style="bright_white",
-                    )
+                Text(
+                    "OnIt may produce inaccurate information. Verify important details independently.",
+                    style="bright_white",
                 )
             )
             try:
@@ -2852,11 +2876,9 @@ class ChatUI:
                 # thinking indicator so the console is free for streaming tokens.
                 self.console.print(self.render())
                 self.console.print(
-                    Align.center(
-                        Text(
-                            "OnIt may produce inaccurate information. Verify important details independently.",
-                            style="bright_white",
-                        )
+                    Text(
+                        "OnIt may produce inaccurate information. Verify important details independently.",
+                        style="bright_white",
                     )
                 )
                 # The panel above already shows the corrected text; this says

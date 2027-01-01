@@ -258,12 +258,21 @@ def research_queries(brief_text: str, spec: Any) -> list[str]:
     return unique[:6]
 
 
-def web_research(queries: list[str], *, timeout: float = 20.0, per_query: int = 8) -> dict[str, Any]:
+def web_research(
+    queries: list[str],
+    *,
+    timeout: float = 20.0,
+    per_query: int = 8,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
     """Run the queries through the search stack; return the raw corpus.
 
     The search needs no LLM: an offline campaign still gets literature.
     Failures per query are recorded, not raised -- a campaign whose network
     is down gets an empty corpus and an honest RESEARCH.md, not a crash.
+
+    M30: ``progress`` receives one event per query as it completes, so the
+    search -- up to a minute of silent network time -- is visible.
     """
     results: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -278,10 +287,33 @@ def web_research(queries: list[str], *, timeout: float = 20.0, per_query: int = 
             meta = ws.search_with_metadata(query)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{query}: {exc}")
+            if progress is not None:
+                try:
+                    progress({"event": "plan_research", "stage": "web", "query": query, "error": str(exc)})
+                except Exception:  # noqa: BLE001 -- progress must not break the plan
+                    pass
             continue
         if meta.get("error"):
             errors.append(f"{query}: {meta['error']}")
+            if progress is not None:
+                try:
+                    progress({"event": "plan_research", "stage": "web", "query": query, "error": str(meta["error"])})
+                except Exception:  # noqa: BLE001
+                    pass
             continue
+        if progress is not None:
+            try:
+                progress(
+                    {
+                        "event": "plan_research",
+                        "stage": "web",
+                        "query": query,
+                        "results": len(meta.get("results") or []),
+                        "done": len(results) + len(meta.get("results") or []),
+                    }
+                )
+            except Exception:  # noqa: BLE001
+                pass
         for hit in meta.get("results") or []:
             results.append(
                 {
@@ -500,7 +532,7 @@ class Planner:
         # Pass 0: the web corpus (no LLM needed).
         self._emit("plan_research", stage="web", queries=0, results=0)
         queries = research_queries(brief_text, self.spec)
-        research = web_research(queries)
+        research = web_research(queries, progress=self._emit)
         self.errors.extend(research.get("errors") or [])
         excerpts = corpus_text(research)
         self._emit(

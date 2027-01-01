@@ -294,8 +294,17 @@ def _progress_line(event: dict) -> str | None:
         return f"research: plan push -- {event.get('result')}"
     if ev == "plan_research":
         # M29: the planner's passes stream as they run, like tool calls do.
+        # M30: the web pass also streams per-query progress, so the search
+        # (up to a minute of silent network time) is visible.
         stage = event.get("stage") or "?"
         if stage == "web":
+            if event.get("query"):
+                if event.get("error"):
+                    return f"research: literature search -- '{event['query']}' failed ({event['error']})"
+                return (
+                    f"research: literature search -- '{event['query']}' "
+                    f"-- {event.get('results', 0)} hits ({event.get('done', 0)} total)"
+                )
             return (
                 f"research: literature search -- {event.get('results', 0)} excerpts"
                 f" from {event.get('queries', 0)} queries"
@@ -315,6 +324,25 @@ def _progress_line(event: dict) -> str | None:
         push = str(r.get("push") or "")
         note = "pushed" if push == "pushed" else f"push: {push or 'written locally'}"
         return f"research: plan published ({note} -> {where})"
+    if ev == "launch":
+        # M30: the launch steps stream too -- the user sees the work from the
+        # first second instead of waiting in silence for the first phase.
+        phase = event.get("phase")
+        if phase == "brief":
+            task = event.get("task")
+            return (
+                f"research: launch -- parsing brief"
+                + (f" (task: {task})" if task else "")
+            )
+        if phase == "repo_named":
+            return f"research: launch -- repository {event.get('repo')}"
+        if phase == "repo_resolved":
+            err = event.get("error")
+            if err:
+                return f"research: launch -- repository {event.get('repo')} -- {err}"
+            return f"research: launch -- repository resolved to {event.get('repo')}"
+        if phase == "spec":
+            return f"research: launch -- spec written to {event.get('path')}"
     return None
 
 
@@ -357,6 +385,17 @@ async def cmd_research(agent, arg: str) -> str:
     if verb == "start":
         verb = "mode"
         tokens = ["on"] + tokens
+        # M31: say so the moment the verb lands.  The old flow printed
+        # nothing until the brief parser, the GitHub owner lookup and the
+        # dependency install had all finished -- a couple of silent minutes
+        # -- and then dropped one multi-line preamble.  The status line goes
+        # to the UI now, before any of that work starts.
+        chat_ui_early = getattr(agent, "chat_ui", None) if agent is not None else None
+        if chat_ui_early is not None and tokens[1:]:
+            try:
+                chat_ui_early.notice("research: campaign starting -- parsing brief", level="info")
+            except Exception:  # noqa: BLE001 -- the reply carries the status too
+                pass
     if verb in ("run", "status", "report", "mode", "stop", "resume"):
         pass
     elif verb == "error":
@@ -435,6 +474,15 @@ async def cmd_research(agent, arg: str) -> str:
         spec_path = None
         chat_ui = getattr(agent, "chat_ui", None)
         reset_note = ""
+        # M30: the launch preamble streams through the same sink the campaign
+        # events use, so the user sees the work the moment it starts instead
+        # of waiting in silence for the first phase event.  The sink is
+        # created before the brief parse: parse_brief_phased resolves a bare
+        # repo name against GitHub (a network call) and that must be visible.
+        import asyncio as _asyncio
+
+        _launch_loop = _asyncio.get_running_loop()
+        launch_sink = _make_sink(chat_ui, _launch_loop)
         if chat_ui is not None:
             from ..research.brief import parse_brief
             from ..research.spec import SpecError
@@ -444,7 +492,7 @@ async def cmd_research(agent, arg: str) -> str:
 
                 # M23: brief-set campaigns are plan-only until the iterate
                 # phase is enabled later (phased rollout, user's call).
-                spec_dict = parse_brief_phased(brief)
+                spec_dict = parse_brief_phased(brief, progress=launch_sink)
                 import yaml
 
                 root = Path.home() / ".onit" / "research" / spec_dict["id"]
@@ -454,6 +502,7 @@ async def cmd_research(agent, arg: str) -> str:
                 # brief; archive it when the campaign identity changed.
                 reset_note = _reset_stale_checkpoint(root, spec_dict)
                 spec_path.write_text(yaml.safe_dump(spec_dict, sort_keys=False))
+                launch_sink({"event": "launch", "phase": "spec", "path": str(spec_path)})
             except SpecError as exc:
                 launch_error = str(exc)
                 spec_path = None
@@ -496,7 +545,11 @@ async def cmd_research(agent, arg: str) -> str:
             try:
                 from ..research.deps import ensure_task_deps
 
-                deps = await asyncio.to_thread(ensure_task_deps, parsed.task, root=spec_path.parent)
+                # M30: the dependency install streams its own events; give it
+                # the same sink so "research: deps present: torch" shows up.
+                deps = await asyncio.to_thread(
+                    ensure_task_deps, parsed.task, root=spec_path.parent, progress=launch_sink
+                )
             except Exception as exc:
                 from . import research_mode as _rm2
 
@@ -557,15 +610,18 @@ async def cmd_research(agent, arg: str) -> str:
 
         task.add_done_callback(_done)
 
+        # M31: the long preamble was the launch's only output and it arrived
+        # only after brief parsing + owner resolution + dependency install.
+        # Those steps now stream their own lines through the sink, so the
+        # preamble is a compact status card: what is running, where, how to
+        # stop it.
         return (
             "Research-loop mode ON -- campaign auto-launched.\n"
             f"Goal:   {brief}\n"
             f"Spec:   {spec_path}\n"
             f"Task:   {parsed.task}  target {parsed.metric} {parsed.goal}\n"
-            f"Root:   {spec_path.parent}\n\n"
-            "The loop is running; progress streams below as it iterates.\n"
-            "\\research status shows the checkpointed state,\n"
-            "\\research stop cancels the run."
+            f"Root:   {spec_path.parent}\n"
+            "Status: launching (streams below); \\research stop cancels."
             + reset_note
             + dep_note
         )
