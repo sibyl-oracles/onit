@@ -422,6 +422,13 @@ class CampaignController:
     def run(self, *, max_wall_s: float | None = None) -> dict[str, Any]:
         deadline = time.monotonic() + max_wall_s if max_wall_s else None
         constraint_violation: str | None = None
+        # M23: phased rollout.  Without ``iterate`` in the spec's phases the
+        # campaign is plan-only: research -> analysis -> comprehensive plan
+        # -> push, then stop with status "planned".  No experiments, no
+        # training, no critic lever table -- the remaining phases are
+        # enabled later by extending the spec's phases list.
+        if "iterate" not in self.spec.phases:
+            return self._run_plan_only()
         try:
             while True:
                 self.step()
@@ -465,6 +472,52 @@ class CampaignController:
                 reason=stop.reason,
             )
         return self.state.data
+
+    # -- M23: the plan-only campaign -----------------------------------------
+    def _run_plan_only(self) -> dict[str, Any]:
+        """research -> analyze -> comprehensive PLAN.md -> push -> stop.
+
+        The first phase of the phased rollout: a campaign whose spec sets
+        ``phases: [research, plan]`` behaves like the PhD student's first
+        weeks -- read the literature, size the gap, write the plan, publish
+        it -- and then stops.  It never trains anything: even a resumed
+        plan-only campaign re-researches and re-plans (a plan is revised,
+        not re-derived from nothing), it never iterates.
+        """
+        st = self.state
+        st.set_phase("research")
+        self._emit("phase", phase="research")
+        from onit.research.planner import Planner, publish
+
+        ask = getattr(self.critic, "ask", None)
+        planner = Planner(self.spec, ask=ask, root=self.root)
+        plan = planner.run()
+        st.journal(
+            "plan_phase",
+            llm_used=plan.get("llm_used", False),
+            error=plan.get("planner_error"),
+            stages=len(plan.get("stages") or []),
+        )
+        st.set_phase("plan")
+        self._emit("phase", phase="plan")
+        repo = getattr(self.spec.plan, "repo", None)
+        result = publish(
+            self.root,
+            self.spec,
+            plan,
+            push=bool(self.spec.plan.push_to_git),
+            repo=repo,
+        )
+        st.journal("plan_published", **result)
+        self._emit("plan_published", **result)
+        st.set_status(
+            "planned",
+            "plan-only campaign (phases=[research, plan]): the comprehensive"
+            " plan is written and published; the iterate phase is not enabled"
+            " yet.",
+        )
+        self._emit("stop", status="planned", reason=st.data.get("reason", ""))
+        return st.data
 
     # -- M21: the budget is a strategy decision -----------------------------
     def _on_budget_stop(self, reason: str, deadline: float | None) -> bool:

@@ -135,6 +135,39 @@ def _parse_duration(text: Any) -> float:
     return value * _DUR_UNITS[unit]
 
 
+# M23: the campaign's phase list.  A prefix of the full pipeline, in order.
+_KNOWN_PHASES = ("research", "plan", "iterate")
+
+
+def _parse_phases(value: Any) -> tuple[str, ...]:
+    """Validate the ``phases`` key; a prefix of (research, plan, iterate).
+
+    ``phases: [research, plan]`` is the plan-only campaign (M23).  The
+    default is all three.  ``iterate`` alone (skipping research/plan) is
+    refused: the whole point of the phased rollout is that the loop
+    researches and plans BEFORE it experiments.
+    """
+    if value is None:
+        return _KNOWN_PHASES
+    if not isinstance(value, (list, tuple)):
+        raise SpecError("phases: must be a list like [research, plan, iterate]")
+    names = [str(v).strip().lower() for v in value if str(v).strip()]
+    if not names:
+        return _KNOWN_PHASES
+    unknown = [n for n in names if n not in _KNOWN_PHASES]
+    if unknown:
+        raise SpecError(
+            f"phases: unknown phase(s) {unknown} -- known: {list(_KNOWN_PHASES)}"
+        )
+    if names != list(_KNOWN_PHASES[: len(names)]):
+        raise SpecError(
+            f"phases: {names} is not a prefix of {list(_KNOWN_PHASES)} "
+            "(order matters: research -> plan -> iterate; iterate alone is"
+            " refused -- research and plan come first)"
+        )
+    return tuple(names)
+
+
 @dataclass
 class CampaignSpec:
     id: str
@@ -146,6 +179,14 @@ class CampaignSpec:
     stop: StopRules = field(default_factory=StopRules)
     base: dict[str, Any] | None = None  # warm start (plan 4.1)
     plan: PlanConfig = field(default_factory=PlanConfig)
+    # M23: phased rollout.  The full loop is research -> plan -> iterate;
+    # a spec may enable a prefix of those phases and stop there.  The
+    # default keeps the historical behaviour (all three); ``[research,
+    # plan]`` is the plan-only campaign: comprehensive research, a
+    # comprehensive analysis and a comprehensive PLAN.md, pushed to the
+    # repo -- then the campaign stops, status "planned".  No experiments,
+    # no training, no critic lever table.
+    phases: tuple[str, ...] = ("research", "plan", "iterate")
     raw: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -181,6 +222,7 @@ class CampaignSpec:
             stop=StopRules.from_dict(data.get("stop")),
             base=data.get("base"),
             plan=PlanConfig.from_dict(data.get("plan")),
+            phases=_parse_phases(data.get("phases")),
             raw=data,
         )
         if spec.budget.max_iterations < 1:

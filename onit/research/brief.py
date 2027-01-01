@@ -148,6 +148,23 @@ def parse_brief(brief: str, *, campaign_id: str | None = None) -> dict[str, Any]
     }
 
 
+def parse_brief_phased(brief: str, *, campaign_id: str | None = None) -> dict[str, Any]:
+    """parse_brief + the M23 phased rollout: plan-only by default.
+
+    The user asked to enable the research-loop features one at a time,
+    starting with research -> analysis -> plan -> push, and to stop there.
+    The prose-to-spec translator honors that: a brief-set campaign now
+    writes ``phases: [research, plan]`` -- the campaign researches,
+    analyzes, writes and pushes the comprehensive plan, and stops with
+    status "planned".  The iterate phase is enabled by editing the spec
+    (``phases: [research, plan, iterate]``) or by code, not by a flag the
+    model can flip.
+    """
+    spec = parse_brief(brief, campaign_id=campaign_id)
+    spec["phases"] = ["research", "plan"]
+    return spec
+
+
 def _repo_from_brief(text: str) -> dict[str, Any]:
     """A ``repo`` key when the brief names a GitHub repository to create.
 

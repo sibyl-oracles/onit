@@ -351,7 +351,11 @@ async def cmd_research(agent, arg: str) -> str:
             from ..research.spec import SpecError
 
             try:
-                spec_dict = parse_brief(brief)
+                from ..research.brief import parse_brief_phased
+
+                # M23: brief-set campaigns are plan-only until the iterate
+                # phase is enabled later (phased rollout, user's call).
+                spec_dict = parse_brief_phased(brief)
                 import yaml
 
                 root = Path.home() / ".onit" / "research" / spec_dict["id"]
@@ -567,6 +571,27 @@ async def cmd_research(agent, arg: str) -> str:
                     f"{(prev.get('best') or {}).get('score')}).\n"
                     "\\research report shows the write-up."
                 )
+            # M23: a plan-only campaign (phases without ``iterate``) that
+            # already published its plan has nothing to resume -- the
+            # iterate phase is not enabled yet.  Surface the plan instead
+            # of silently rerunning.
+            if status == "planned":
+                plan_path = root / "PLAN.md"
+                note = (
+                    "\\research resume: the campaign is plan-only"
+                    " (phases=[research, plan]) and its plan is published.\n"
+                    f"Plan:   {plan_path if plan_path.exists() else '(missing)'}\n"
+                    "The iterate phase is not enabled yet -- extend the"
+                    " spec's phases to run experiments."
+                )
+                if plan_path.exists():
+                    try:
+                        text = plan_path.read_text()
+                        head = "\n".join(text.splitlines()[:12])
+                        note += "\n\n" + head
+                    except Exception:
+                        pass
+                return note
             # M21: a concluded campaign has a written recommendation in its
             # journal; resuming it would burn iterations against a decided
             # outcome, so surface the conclusion instead of silently rerunning.
