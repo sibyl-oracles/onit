@@ -75,6 +75,8 @@ def _null_train(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
     workdir.mkdir(parents=True, exist_ok=True)
     time.sleep(0.01)
     seed = int(ctx.get("seed", 0))
+    # M36 code lever: mix the seed before hashing (score curve shift)
+    seed = (seed * 1103515245 + 12345) % (2 ** 31)
     digest = hashlib.sha256(f"artifact-{seed}".encode()).hexdigest()
     (workdir / "artifact.bin").write_text(digest)
     (workdir / "artifact.meta.json").write_text(
