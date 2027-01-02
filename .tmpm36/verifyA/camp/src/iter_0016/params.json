@@ -1,0 +1,8 @@
+{
+  "iteration": 16,
+  "params": {
+    "seed": 16,
+    "hidden": 192
+  },
+  "score": 0.9411764705882353
+}
