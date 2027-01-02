@@ -226,8 +226,14 @@ def update_plan_progress(root: Path, spec: Any, state: Any) -> tuple[Path, bool]
     return path, True
 
 
-def push_to_git(root: Path, files: list[str]) -> str:
-    """Best-effort git add/commit/push of the plan inside ``root``.
+def push_to_git(
+    root: Path, files: list[str], message: str = "research loop: update PLAN.md"
+) -> str:
+    """Best-effort git add/commit/push of ``files`` inside ``root``.
+
+    M35: ``files`` is no longer just the plan -- a campaign with a code
+    snapshot passes ``["PLAN.md", "src"]`` so the repo carries the exact
+    script and knobs behind every iteration, not only the strategy.
 
     Returns a short result string; never raises (a plan push failure must
     not kill a campaign).  No-op when root is not a git repo.
@@ -274,7 +280,7 @@ def push_to_git(root: Path, files: list[str]) -> str:
             )
         subprocess.run(["git", "add", *files], cwd=root, capture_output=True, timeout=30)
         commit = subprocess.run(
-            ["git", "commit", "-m", "research loop: update PLAN.md"],
+            ["git", "commit", "-m", message],
             cwd=root,
             capture_output=True,
             text=True,
@@ -313,7 +319,7 @@ def push_to_git(root: Path, files: list[str]) -> str:
                 # Re-commit this root's files on top of the remote head.
                 subprocess.run(["git", "add", *files], cwd=root, capture_output=True, timeout=30)
                 subprocess.run(
-                    ["git", "commit", "-m", "research loop: update PLAN.md"],
+                    ["git", "commit", "-m", message],
                     cwd=root,
                     capture_output=True,
                     timeout=60,

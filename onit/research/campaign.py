@@ -16,6 +16,7 @@ step; a kill -9 mid-iteration leaves the previous consistent state and
 from __future__ import annotations
 
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -328,6 +329,60 @@ class CampaignController:
         )
 
     # -- M11/M20: the living plan --------------------------------------------
+    def _snapshot_code(self, iteration: int, ctx: dict[str, Any], score: Any = None) -> Path:
+        """M35: freeze the code+config behind one iteration into ``src/``.
+
+        The loop's training code lives inside the installed package
+        (``task_ljspeech.py`` / ``tasks.py``); the repo previously carried
+        only PLAN.md, so a campaign's iterations were unreproducible from
+        the remote.  Each iteration now writes a small, self-contained
+        snapshot into the campaign repo:
+
+          ``src/iter_NNNN/params.json``   the exact knobs this run used
+          ``src/iter_NNNN/README.md``     where the code lives + how to run
+          ``src/CURRENT/train.py``        the effective training template,
+                                          re-rendered with the current knobs
+
+        Called after the bench (or on failure) and pushed with the plan.
+        Best-effort: a snapshot failure is journaled, never fatal.
+        """
+        import shutil
+
+        root = self.root
+        try:
+            d = root / "src" / f"iter_{iteration:04d}"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "params.json").write_text(
+                json.dumps({"iteration": iteration, "params": ctx, "score": score}, indent=2)
+            )
+            where = (
+                f"onit/research/{getattr(self.spec, 'task', 'null')}.py"
+                if getattr(self.spec, "task", None)
+                else "onit/research/runner.py (null fixture)"
+            )
+            (d / "README.md").write_text(
+                f"# Iteration {iteration} code snapshot\n\n"
+                f"- Training code: installed package `{where}` (frozen template;\n"
+                f"  the loop varies `params`, not source).  This file records\n"
+                f"  the exact configuration so the run is reproducible:\n"
+                f"  `{where}` + `params.json`.\n"
+                f"- Artifact: `work/iter_{iteration:04d}/model.pt` (local only,\n"
+                f"  too large for git).\n"
+                f"- Metrics + protocol: `ledger.csv`, `bench.meta.json`.\n"
+            )
+            # The effective template: the task module's source, so the repo
+            # shows what actually ran even without installing the package.
+            if self.task is not None:
+                mod = sys.modules.get(type(self.task["train"]).__module__)
+                if mod is not None and getattr(mod, "__file__", None):
+                    cur = root / "src" / "CURRENT"
+                    cur.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(mod.__file__, cur / "train.py")
+            return d
+        except Exception as exc:  # noqa: BLE001 - snapshot is best-effort
+            self.state.journal("code_snapshot_error", error=str(exc))
+            return root / "src"
+
     def _write_plan(self) -> Path:
         """Write/update PLAN.md in the campaign root (every iteration).
 
@@ -367,7 +422,16 @@ class CampaignController:
         else:
             path = write_plan(self.root, self.spec, self.state)
         if self.spec.plan.push_to_git:
-            result = push_to_git(self.root, ["PLAN.md"])
+            files = ["PLAN.md"]
+            if (self.root / "src").is_dir():
+                files.append("src")
+            result = push_to_git(
+                self.root,
+                files,
+                message=(
+                    f"research loop: iter {self.state.data['iteration_counter']} plan+code snapshot"
+                ),
+            )
             self.state.journal("plan_push", result=result)
             self._emit("plan_push", result=result)
         return path
@@ -382,7 +446,10 @@ class CampaignController:
         path = self.root / "FINDINGS.md"
         path.write_text(render_findings(self.spec, self.state, summary))
         if self.spec.plan.push_to_git:
-            push_to_git(self.root, ["FINDINGS.md"])
+            files = ["FINDINGS.md"]
+            if (self.root / "src").is_dir():
+                files.append("src")
+            push_to_git(self.root, files, message="research loop: findings + code snapshot")
         return path
 
     @property
@@ -818,6 +885,12 @@ class CampaignController:
         bench_ctx: dict[str, Any] = {"bench_target": self.spec.raw.get("bench_target", "")}
         score = self._bench(workdir, bench_ctx)
         wall = time.monotonic() - start
+        # M35: freeze the code+config this iteration used into the repo's
+        # src/ tree; pushed together with the plan (best-effort, journaled).
+        try:
+            self._snapshot_code(n, train_ctx, score)
+        except Exception as exc:  # noqa: BLE001
+            self.state.journal("code_snapshot_error", error=str(exc))
 
         # M3: when the task declares a sandbox envelope, every experiment
         # command runs through it; a kill is journaled as a failed iteration
