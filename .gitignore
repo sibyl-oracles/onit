@@ -94,3 +94,11 @@ slack_resource_mgmt.md
 /autonomous-robots/
 /cybersecurity-ai-weekly/
 /speech-weekly/
+
+# Research loop scratch / runtime artifacts.  Test campaigns write campaign
+# trees under .tmpm36 (m36 code-iteration tests) and never belong in the
+# repository; the campaigns/ dir holds live-loop campaign state and
+# data_path/ is the agent session working directory.
+.tmpm36/
+campaigns/
+data_path/
