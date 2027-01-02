@@ -1,0 +1,8 @@
+{
+  "iteration": 4,
+  "params": {
+    "seed": 4,
+    "lr": 0.0003
+  },
+  "score": 0.8
+}
