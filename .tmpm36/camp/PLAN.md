@@ -118,17 +118,17 @@ Improvements:
 
 <!-- progress:start -->
 - status: **running** -- resuming: plan published, entering the iterate loop
-- iteration: 6 / 10
+- iteration: 7 / 10
 - best: -2.661571 (iteration 5, metric score)
-- spend: {'gpu_hours': 0.017942000000000003, 'usd': 0.0, 'wall_s': 207.3052446260117}
+- spend: {'gpu_hours': 0.018619000000000004, 'usd': 0.0, 'wall_s': 216.7231867510127}
 
 | iter | score | status |
 | --- | --- | --- |
-| 6 | - | running |
+| 7 | - | running |
+| 6 | -4.8569 | ok |
 | 5 | -2.6616 | ok |
 | 4 | -8.0093 | ok |
 | 3 | -6.1033 | ok |
-| 2 | -5.8811 | ok |
 <!-- progress:end -->
 ## References
 
