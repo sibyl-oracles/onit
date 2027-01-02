@@ -118,14 +118,14 @@ Improvements:
 ## Progress
 
 <!-- progress:start -->
-- status: **running** -- plan published; iterating (PLAN.md is the binding contract)
+- status: **concluded** -- Conclude at best score 0.9. Target of 2.0 appears unreachable with the current architecture/metric pairing. Recommend revisiting the target definition or the metric itself: either the target assumes a different scoring normalization, or the objective requires a different model class/evaluation harness rather than hyperparameter scaling. If re-opened, try a fundamentally different lever (e.g., regularization/ensemble or metric re-weighting) only after validating the score ceiling.
 - iteration: 9 / 9
-- best: 0.8888888888888888 (iteration 8, metric score)
-- spend: {'gpu_hours': 0.08, 'usd': 0.0, 'wall_s': 32.13836333301151}
+- best: 0.9 (iteration 9, metric score)
+- spend: {'gpu_hours': 0.09, 'usd': 0.0, 'wall_s': 34.66110625001602}
 
 | iter | score | status |
 | --- | --- | --- |
-| 9 | - | running |
+| 9 | 0.9000 | ok |
 | 8 | 0.8889 | ok |
 | 7 | 0.8750 | ok |
 | 6 | 0.8571 | ok |
