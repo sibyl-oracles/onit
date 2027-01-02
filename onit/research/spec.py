@@ -161,9 +161,7 @@ def _parse_phases(value: Any) -> tuple[str, ...]:
         return _KNOWN_PHASES
     unknown = [n for n in names if n not in _KNOWN_PHASES]
     if unknown:
-        raise SpecError(
-            f"phases: unknown phase(s) {unknown} -- known: {list(_KNOWN_PHASES)}"
-        )
+        raise SpecError(f"phases: unknown phase(s) {unknown} -- known: {list(_KNOWN_PHASES)}")
     if names != list(_KNOWN_PHASES[: len(names)]):
         raise SpecError(
             f"phases: {names} is not a prefix of {list(_KNOWN_PHASES)} "

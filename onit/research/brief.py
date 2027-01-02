@@ -328,7 +328,7 @@ def _git_credential_token() -> str:
         )
         for line in out.stdout.splitlines():
             if line.startswith("password="):
-                return line[len("password="):].strip()
+                return line[len("password=") :].strip()
     except Exception:  # noqa: BLE001 - helper absence is not fatal
         pass
     return ""

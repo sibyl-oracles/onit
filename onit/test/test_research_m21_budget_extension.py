@@ -76,7 +76,10 @@ class TestNullCriticBudget:
         d = rule.decide_on_budget(_FakeState(), BUDGET_MAX_EXTENSIONS, _spec())
         assert d.action == "conclude"
         assert d.recommendation
-        assert "unreachable" in d.recommendation.lower() or "different approach" in d.recommendation.lower()
+        assert (
+            "unreachable" in d.recommendation.lower()
+            or "different approach" in d.recommendation.lower()
+        )
 
     def test_decision_never_crashes_on_odd_state(self):
         rule = NullCriticBudget()
@@ -175,7 +178,8 @@ class TestControllerBudgetDecision:
         # test box would otherwise make the grant LLM-nondeterministic.
 
         ctrl = CampaignController(
-            spec, tmp_path / "camp",
+            spec,
+            tmp_path / "camp",
             train_fn=lambda w, c: 0.01,
             bench_fn=lambda w, c: 0.42,
             critic=NullCritic(spec),
@@ -198,7 +202,8 @@ class TestControllerBudgetDecision:
         # M32: deterministic critic -- see test_budget_stop above.
 
         ctrl = CampaignController(
-            spec, root,
+            spec,
+            root,
             train_fn=lambda w, c: 0.01,
             bench_fn=lambda w, c: 0.42,
             critic=NullCritic(spec),
@@ -215,7 +220,8 @@ class TestControllerBudgetDecision:
         spec = CampaignSpec.load(spec_path)
         root = tmp_path / "camp"
         ctrl = CampaignController(
-            spec, root,
+            spec,
+            root,
             train_fn=lambda w, c: 0.01,
             bench_fn=lambda w, c: 0.42,
         )
@@ -234,14 +240,13 @@ class TestControllerBudgetDecision:
         spec_path = self._unreachable_spec(tmp_path)
         spec = CampaignSpec.load(spec_path)
         ctrl = CampaignController(
-            spec, tmp_path / "camp",
+            spec,
+            tmp_path / "camp",
             train_fn=lambda w, c: 0.01,
             bench_fn=lambda w, c: 0.42,
         )
         # The wall guard owns the clock; extensions cannot buy back time.
-        assert (
-            ctrl._on_budget_stop("budget: wall_clock exhausted", deadline=None) is False
-        )
+        assert ctrl._on_budget_stop("budget: wall_clock exhausted", deadline=None) is False
 
     def test_wall_guard_deadline_blocks_extension(self, tmp_path):
         import time as _t
@@ -249,13 +254,15 @@ class TestControllerBudgetDecision:
         spec_path = self._unreachable_spec(tmp_path)
         spec = CampaignSpec.load(spec_path)
         ctrl = CampaignController(
-            spec, tmp_path / "camp",
+            spec,
+            tmp_path / "camp",
             train_fn=lambda w, c: 0.01,
             bench_fn=lambda w, c: 0.42,
         )
-        assert ctrl._on_budget_stop(
-            "budget: max_iterations=2 reached", deadline=_t.monotonic() - 1
-        ) is False
+        assert (
+            ctrl._on_budget_stop("budget: max_iterations=2 reached", deadline=_t.monotonic() - 1)
+            is False
+        )
         assert ctrl.state.data["status"] != "running"
 
     def test_concluded_campaign_is_a_written_terminal_state(self, tmp_path):
@@ -277,7 +284,8 @@ class TestControllerBudgetDecision:
         # live endpoint's wording.
 
         ctrl = CampaignController(
-            spec, root,
+            spec,
+            root,
             train_fn=lambda w, c: 0.01,
             bench_fn=lambda w, c: 0.42,
             critic=NullCritic(spec),

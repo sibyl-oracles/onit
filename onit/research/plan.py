@@ -93,9 +93,7 @@ def render_plan(spec: Any, state: Any) -> str:
         ]
         for i, d in enumerate(decisions, 1):
             reasoning = str(d.get("reasoning", "")).replace("|", "/").replace("\n", " ")
-            lines.append(
-                f"| {i} | {d.get('decision')} | {d.get('extension') or 0} | {reasoning} |"
-            )
+            lines.append(f"| {i} | {d.get('decision')} | {d.get('extension') or 0} | {reasoning} |")
     lines += [
         "",
         "## Next recommended step",
@@ -196,10 +194,10 @@ def _progress_block(state: Any, spec: Any) -> list[str]:
         lines += ["", "| iter | score | status |", "| --- | --- | --- |"]
         for it in recent:
             score = it.get("score")
-            score_s = "-" if score is None else f"{score:.4f}" if isinstance(score, float) else str(score)
-            lines.append(
-                f"| {it.get('n')} | {score_s} | {it.get('status', 'ok')} |"
+            score_s = (
+                "-" if score is None else f"{score:.4f}" if isinstance(score, float) else str(score)
             )
+            lines.append(f"| {it.get('n')} | {score_s} | {it.get('status', 'ok')} |")
     return lines
 
 
@@ -220,9 +218,7 @@ def update_plan_progress(root: Path, spec: Any, state: Any) -> tuple[Path, bool]
         return path, False
     head, rest = text.split(PROGRESS_START, 1)
     _, tail = rest.split(PROGRESS_END, 1)
-    block = "\n".join(
-        [PROGRESS_START] + _progress_block(state, spec) + [PROGRESS_END]
-    )
+    block = "\n".join([PROGRESS_START] + _progress_block(state, spec) + [PROGRESS_END])
     new_text = head.rstrip("\n") + "\n\n" + block + tail
     if new_text == text:
         return path, False
@@ -255,7 +251,9 @@ def push_to_git(root: Path, files: list[str]) -> str:
         if cfg.returncode != 0 or not cfg.stdout.strip():
             parent_email = subprocess.run(
                 ["git", "config", "user.email"],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True,
+                text=True,
+                timeout=30,
             )
             email = (parent_email.stdout or "").strip() or "research-loop@onit.local"
             name_out = subprocess.run(
@@ -264,11 +262,15 @@ def push_to_git(root: Path, files: list[str]) -> str:
             name = (name_out.stdout or "").strip() or "OnIt research loop"
             subprocess.run(
                 ["git", "config", "user.email", email],
-                cwd=root, capture_output=True, timeout=30,
+                cwd=root,
+                capture_output=True,
+                timeout=30,
             )
             subprocess.run(
                 ["git", "config", "user.name", name],
-                cwd=root, capture_output=True, timeout=30,
+                cwd=root,
+                capture_output=True,
+                timeout=30,
             )
         subprocess.run(["git", "add", *files], cwd=root, capture_output=True, timeout=30)
         commit = subprocess.run(
@@ -286,7 +288,10 @@ def push_to_git(root: Path, files: list[str]) -> str:
         # lands.  Rebase the local commit onto the remote and retry once.
         push = subprocess.run(
             ["git", "push", "-u", "origin", "HEAD"],
-            cwd=root, capture_output=True, text=True, timeout=120,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=120,
         )
         if push.returncode != 0 and "(fetch first)" in push.stderr:
             # M29: the remote moved since this campaign root was wired up --
@@ -294,26 +299,31 @@ def push_to_git(root: Path, files: list[str]) -> str:
             # two independent roots of the same generated files conflicts
             # with itself; the campaign root is the source of truth, so
             # re-point it at the remote and push this root's state.
-            subprocess.run(
-                ["git", "rebase", "--abort"], cwd=root, capture_output=True, timeout=30
-            )
+            subprocess.run(["git", "rebase", "--abort"], cwd=root, capture_output=True, timeout=30)
             fetch = subprocess.run(
                 ["git", "fetch", "origin"], cwd=root, capture_output=True, text=True, timeout=120
             )
             if fetch.returncode == 0:
                 subprocess.run(
                     ["git", "update-ref", "refs/heads/main", "origin/main"],
-                    cwd=root, capture_output=True, timeout=30,
+                    cwd=root,
+                    capture_output=True,
+                    timeout=30,
                 )
                 # Re-commit this root's files on top of the remote head.
                 subprocess.run(["git", "add", *files], cwd=root, capture_output=True, timeout=30)
                 subprocess.run(
                     ["git", "commit", "-m", "research loop: update PLAN.md"],
-                    cwd=root, capture_output=True, timeout=60,
+                    cwd=root,
+                    capture_output=True,
+                    timeout=60,
                 )
                 push = subprocess.run(
                     ["git", "push", "-u", "origin", "HEAD:main"],
-                    cwd=root, capture_output=True, text=True, timeout=120,
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
                 )
         if push.returncode != 0:
             return f"push failed: {push.stderr.strip()[:300]}"
@@ -427,17 +437,24 @@ def ensure_repo_remote(root: Path, repo: str, *, private: bool = True) -> str:
     if "origin" in names:
         url = subprocess.run(
             ["git", "remote", "get-url", "origin"],
-            cwd=root, capture_output=True, text=True, timeout=30,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=30,
         ).stdout.strip()
         if url == clone_url:
             return "remote ok"
         subprocess.run(
             ["git", "remote", "set-url", "origin", clone_url],
-            cwd=root, capture_output=True, timeout=30,
+            cwd=root,
+            capture_output=True,
+            timeout=30,
         )
         return f"origin re-pointed to {clone_url}"
     subprocess.run(
         ["git", "remote", "add", "origin", clone_url],
-        cwd=root, capture_output=True, timeout=30,
+        cwd=root,
+        capture_output=True,
+        timeout=30,
     )
     return f"origin set to {clone_url}"

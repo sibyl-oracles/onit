@@ -55,9 +55,7 @@ def test_fresh_repo_without_git_identity_pushes(tmp_path: Path, monkeypatch):
     # No remote: push will fail on the missing remote, but the commit must
     # have succeeded -- assert via the log, not the push result.
     result = push_to_git(root, ["PLAN.md"])
-    log = subprocess.run(
-        ["git", "log", "--oneline"], cwd=root, capture_output=True, text=True
-    )
+    log = subprocess.run(["git", "log", "--oneline"], cwd=root, capture_output=True, text=True)
     assert log.returncode == 0 and log.stdout.strip(), (
         f"commit never landed (identity missing?); push_to_git said: {result}"
     )
@@ -81,7 +79,9 @@ def test_bare_push_upstream_bug_is_fixed(tmp_path: Path):
     subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
     subprocess.run(
         ["git", "remote", "add", "origin", str(remote)],
-        cwd=root, check=True, capture_output=True,
+        cwd=root,
+        check=True,
+        capture_output=True,
     )
     _commit_something(root)
     result = push_to_git(root, ["PLAN.md"])
@@ -89,7 +89,8 @@ def test_bare_push_upstream_bug_is_fixed(tmp_path: Path):
     # the file is really on the remote
     got = subprocess.run(
         ["git", "clone", "-q", str(remote), str(tmp_path / "check")],
-        capture_output=True, text=True,
+        capture_output=True,
+        text=True,
     )
     assert got.returncode == 0, got.stderr
     assert (tmp_path / "check" / "PLAN.md").exists()
@@ -137,7 +138,8 @@ def test_publish_result_surfaces_in_report(tmp_path: Path):
         raise AssertionError("no iterating")
 
     ctrl = CampaignController(
-        spec, tmp_path,
+        spec,
+        tmp_path,
         train_fn=lambda w, c: 0.0,
         bench_fn=lambda w, c: 0.0,
         critic=type("C", (), {"next_hypothesis": staticmethod(critic_cls)})(),
@@ -166,10 +168,15 @@ def test_publish_failure_is_named_in_report(tmp_path: Path):
     }
     spec = CampaignSpec.from_dict(d)
     ctrl = CampaignController(
-        spec, tmp_path,
+        spec,
+        tmp_path,
         train_fn=lambda w, c: 0.0,
         bench_fn=lambda w, c: 0.0,
-        critic=type("C", (), {"next_hypothesis": staticmethod(lambda s, l: (_ for _ in ()).throw(AssertionError()))})(),
+        critic=type(
+            "C",
+            (),
+            {"next_hypothesis": staticmethod(lambda s, l: (_ for _ in ()).throw(AssertionError()))},
+        )(),
     )
     ctrl.run()
     # simulate a failed publish in the journal, regenerate the report

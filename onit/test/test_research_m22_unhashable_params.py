@@ -75,17 +75,13 @@ def test_parse_hypothesis_accepts_scalar_params():
 
 
 def test_tried_pairs_survives_list_param_in_journal():
-    state = _State(
-        [{"event": "hypothesis", "variable": "hidden", "params": {"hidden": [64, 96]}}]
-    )
+    state = _State([{"event": "hypothesis", "variable": "hidden", "params": {"hidden": [64, 96]}}])
     pairs = NullCritic._tried_pairs(state)
     assert pairs == {("hidden", (("hidden", "[64, 96]"),))}
 
 
 def test_tried_pairs_survives_non_json_value():
-    state = _State(
-        [{"event": "hypothesis", "variable": "lr", "params": {"lr": {1, 2}}}]
-    )
+    state = _State([{"event": "hypothesis", "variable": "lr", "params": {"lr": {1, 2}}}])
     # {1,2} is neither hashable in a tuple nor json.dumps-able without
     # default=str; _canon_value falls back to str() -- and even if the
     # canonical tuple still cannot hash, the try/except skips the entry.

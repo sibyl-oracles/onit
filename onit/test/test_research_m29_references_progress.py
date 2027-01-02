@@ -53,7 +53,14 @@ def _survey_reply() -> str:
     return json.dumps(
         {
             "summary": "A themed review citing [1] and [2].",
-            "sota": [{"name": "Kokoro-82M", "score": 4.4, "metric": "MOS", "source": "https://example.com/1"}],
+            "sota": [
+                {
+                    "name": "Kokoro-82M",
+                    "score": 4.4,
+                    "metric": "MOS",
+                    "source": "https://example.com/1",
+                }
+            ],
             "questions": ["q?"],
         }
     )
@@ -72,13 +79,32 @@ def _analysis_reply() -> str:
 def _plan_reply() -> str:
     return json.dumps(
         {
-            "sota": [{"name": "Kokoro-82M", "score": 4.4, "metric": "MOS", "source": "https://example.com/1"}],
+            "sota": [
+                {
+                    "name": "Kokoro-82M",
+                    "score": 4.4,
+                    "metric": "MOS",
+                    "source": "https://example.com/1",
+                }
+            ],
             "gap": "the gap",
             "analysis": "reachable",
             "risks": ["r1"],
             "stages": [
-                {"name": "baseline", "goal": "g", "steps": ["s1"], "checkpoints": ["c"], "fallback": "f"},
-                {"name": "capacity", "goal": "g2", "steps": ["s2"], "checkpoints": ["c2"], "fallback": "f2"},
+                {
+                    "name": "baseline",
+                    "goal": "g",
+                    "steps": ["s1"],
+                    "checkpoints": ["c"],
+                    "fallback": "f",
+                },
+                {
+                    "name": "capacity",
+                    "goal": "g2",
+                    "steps": ["s2"],
+                    "checkpoints": ["c2"],
+                    "fallback": "f2",
+                },
             ],
         }
     )
@@ -129,7 +155,9 @@ def test_plan_md_carries_resolvable_references():
         "gap": "g",
         "analysis": "a",
         "risks": [],
-        "stages": [{"name": "s", "goal": "g", "steps": ["x"], "checkpoints": ["c"], "fallback": "f"}],
+        "stages": [
+            {"name": "s", "goal": "g", "steps": ["x"], "checkpoints": ["c"], "fallback": "f"}
+        ],
         "sources": sources(_fake_research(4)),
         "passes": ["web_research"],
     }
@@ -177,18 +205,21 @@ def test_planner_streams_pass_events(monkeypatch):
         calls["n"] += 1
         return [_survey_reply(), _analysis_reply(), _plan_reply()][calls["n"] - 1]
 
-    monkeypatch.setattr(
-        planner_mod, "web_research", lambda queries, **kw: _fake_research(6)
-    )
+    monkeypatch.setattr(planner_mod, "web_research", lambda queries, **kw: _fake_research(6))
     p = Planner(_Spec(), ask=ask, progress=lambda e: events.append(e))
     p.run()
     stages = [e.get("stage") for e in events if e.get("event") == "plan_research"]
     assert stages[0] == "web"
     assert "survey" in stages and "analysis" in stages and "planning" in stages
     # the final web event carries the real counts
-    web_events = [e for e in events if e.get("event") == "plan_research" and e.get("stage") == "web"]
+    web_events = [
+        e for e in events if e.get("event") == "plan_research" and e.get("stage") == "web"
+    ]
     assert web_events[-1]["results"] == 6
-    assert any(e.get("event") == "plan_research" and e.get("stage") == "critique" for e in events) or calls["n"] >= 3
+    assert (
+        any(e.get("event") == "plan_research" and e.get("stage") == "critique" for e in events)
+        or calls["n"] >= 3
+    )
 
 
 def test_planner_progress_never_breaks_the_run():
@@ -275,7 +306,15 @@ def test_progress_line_renders_planner_passes():
     assert "literature search" in line and "40" in line and "6" in line
     line = _progress_line({"event": "plan_research", "stage": "survey"})
     assert "survey" in line
-    line = _progress_line({"event": "plan_summary", "stages": 4, "references": 12, "web_results": 40, "passes": ["survey", "planning"]})
+    line = _progress_line(
+        {
+            "event": "plan_summary",
+            "stages": 4,
+            "references": 12,
+            "web_results": 40,
+            "passes": ["survey", "planning"],
+        }
+    )
     assert "4 stages" in line and "12 references" in line
 
 
@@ -290,7 +329,11 @@ def test_plan_completion_summary(tmp_path: Path):
                 "status": "planned",
                 "phase": "plan",
                 "journal": [
-                    {"event": "plan_phase", "passes": ["web_research", "survey", "planning"], "web_results": 40},
+                    {
+                        "event": "plan_phase",
+                        "passes": ["web_research", "survey", "planning"],
+                        "web_results": 40,
+                    },
                     {"event": "plan_summary", "stages": 4, "references": 12},
                     {"event": "plan_published", "result": {"push": "pushed", "repo": "o/r"}},
                 ],

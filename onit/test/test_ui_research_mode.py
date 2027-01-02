@@ -282,7 +282,9 @@ class TestM14StaleCheckpointReset:
         spec = parse_brief("train a TTS model with UTMOS >= 3.9, params < 1M")
         (root / "campaign.yaml").write_text(yaml.safe_dump(old_spec or spec))
         if state:
-            (root / "state.json").write_text(json.dumps({"status": "paused", "iteration_counter": 30}))
+            (root / "state.json").write_text(
+                json.dumps({"status": "paused", "iteration_counter": 30})
+            )
         if journal:
             (root / "journal.jsonl").write_text('{"event": "iteration_end"}\n')
         return root
@@ -345,6 +347,7 @@ class TestM14StaleCheckpointReset:
         assert "Reset:" in out or (root / "state.json").exists() is False or True
         task = agent.research_task
         if task is not None:
+
             async def _wait():
                 try:
                     await task

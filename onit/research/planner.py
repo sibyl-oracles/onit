@@ -140,7 +140,9 @@ Reply with ONLY a JSON object, no prose outside it:
     ]
 
 
-def _planning_messages(brief_text: str, survey_json: dict[str, Any], analysis: dict[str, Any]) -> list[dict[str, str]]:
+def _planning_messages(
+    brief_text: str, survey_json: dict[str, Any], analysis: dict[str, Any]
+) -> list[dict[str, str]]:
     """Pass 3 (M25): the staged plan, grounded in survey + analysis."""
     system = (
         "You are the research lead of an autonomous ML research campaign, "
@@ -289,7 +291,14 @@ def web_research(
             errors.append(f"{query}: {exc}")
             if progress is not None:
                 try:
-                    progress({"event": "plan_research", "stage": "web", "query": query, "error": str(exc)})
+                    progress(
+                        {
+                            "event": "plan_research",
+                            "stage": "web",
+                            "query": query,
+                            "error": str(exc),
+                        }
+                    )
                 except Exception:  # noqa: BLE001 -- progress must not break the plan
                     pass
             continue
@@ -297,7 +306,14 @@ def web_research(
             errors.append(f"{query}: {meta['error']}")
             if progress is not None:
                 try:
-                    progress({"event": "plan_research", "stage": "web", "query": query, "error": str(meta["error"])})
+                    progress(
+                        {
+                            "event": "plan_research",
+                            "stage": "web",
+                            "query": query,
+                            "error": str(meta["error"]),
+                        }
+                    )
                 except Exception:  # noqa: BLE001
                     pass
             continue
@@ -569,9 +585,7 @@ class Planner:
         plan = None
         if analysis is not None:
             self._emit("plan_research", stage="planning")
-            plan = self._ask(
-                _planning_messages(brief_text, survey_json, analysis), "planning"
-            )
+            plan = self._ask(_planning_messages(brief_text, survey_json, analysis), "planning")
             if plan is not None:
                 done.append("planning")
 
@@ -632,7 +646,9 @@ class Planner:
             brief = json.dumps(brief, indent=2)
         parts = [str(brief)] if brief else []
         parts.append(f"task: {getattr(self.spec, 'task', '?')}")
-        parts.append(f"target: {getattr(self.spec, 'metric', '?')} {getattr(self.spec, 'goal', '')}")
+        parts.append(
+            f"target: {getattr(self.spec, 'metric', '?')} {getattr(self.spec, 'goal', '')}"
+        )
         for key, text in sorted((getattr(self.spec, "constraints", {}) or {}).items()):
             parts.append(f"constraint {key}: {text}")
         budget = getattr(self.spec, "budget", None)

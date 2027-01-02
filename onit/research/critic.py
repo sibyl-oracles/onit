@@ -46,7 +46,6 @@ class Hypothesis:
         }
 
 
-
 def _canon_value(v: Any) -> Any:
     """Hashable canonical form of a journaled param value (M22).
 
@@ -100,9 +99,7 @@ def parse_hypothesis(raw: dict[str, Any], spec: CampaignSpec) -> Hypothesis:
         raise SpecError("hypothesis.params: must be a mapping")
     for k, v in params.items():
         if isinstance(v, (list, dict)):
-            raise SpecError(
-                f"hypothesis.params.{k}: must be a scalar (got {type(v).__name__})"
-            )
+            raise SpecError(f"hypothesis.params.{k}: must be a scalar (got {type(v).__name__})")
     return Hypothesis(
         change=str(raw["change"]),
         variable=str(raw["variable"]),
@@ -528,11 +525,7 @@ class NullCriticBudget(CriticBudgetProtocol):
 
     def _tail_has_signal(self, state: Any) -> bool:
         iters = self._state_history(state)
-        tail = [
-            it.get("score")
-            for it in iters[-self.TAIL_WINDOW :]
-            if it.get("score") is not None
-        ]
+        tail = [it.get("score") for it in iters[-self.TAIL_WINDOW :] if it.get("score") is not None]
         if len(tail) < 2:
             return True  # too little history: give it the benefit of the doubt
         return max(tail) - min(tail) > self.FLAT_EPS
@@ -647,9 +640,7 @@ class LLMCriticBudget(CriticBudgetProtocol):
                     "The critic concluded the campaign without a written"
                     " recommendation; see the journal for its full reply."
                 )
-            return BudgetDecision(
-                action="conclude", reasoning=reasoning, recommendation=rec
-            )
+            return BudgetDecision(action="conclude", reasoning=reasoning, recommendation=rec)
         # extend: cap the grant so a runaway reply cannot grant 10^9.
         try:
             grant = int(raw.get("extension", BUDGET_EXTENSION_GRANT))
@@ -686,9 +677,7 @@ class LLMCriticBudget(CriticBudgetProtocol):
             "Last iterations (n, status, score):",
         ]
         for it in iters:
-            lines.append(
-                f"  - n={it.get('n')} status={it.get('status')} score={it.get('score')}"
-            )
+            lines.append(f"  - n={it.get('n')} status={it.get('status')} score={it.get('score')}")
         tried = NullCritic._tried_pairs(state)
         if tried:
             lines.append(

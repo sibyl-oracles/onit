@@ -30,6 +30,7 @@ BRIEF = (
 
 # -- the brief parser names the repository -----------------------------------
 
+
 def test_brief_parses_private_repo_named() -> None:
     spec = parse_brief(BRIEF)
     assert spec["plan"]["repo"] == "roatienza/efficientspeech-2"
@@ -53,25 +54,33 @@ def test_brief_repo_variant_wordings() -> None:
 
 # -- the spec carries the plan config through --------------------------------
 
+
 def test_spec_defaults_push_to_git_true() -> None:
-    spec = CampaignSpec.from_dict({"id": "m20d",
-                                   "target": {"metric": "utmos", "goal": ">= 3.9"},
-                                   "constraints": {"utmos": ">= 3.9"}})
+    spec = CampaignSpec.from_dict(
+        {
+            "id": "m20d",
+            "target": {"metric": "utmos", "goal": ">= 3.9"},
+            "constraints": {"utmos": ">= 3.9"},
+        }
+    )
     assert spec.plan.push_to_git is True
     assert spec.plan.repo is None
 
 
 def test_spec_carries_repo() -> None:
     spec = CampaignSpec.from_dict(
-        {"id": "m20c",
-         "target": {"metric": "utmos", "goal": ">= 3.9"},
-         "constraints": {"utmos": ">= 3.9"},
-         "plan": {"push_to_git": True, "repo": "a/b"}}
+        {
+            "id": "m20c",
+            "target": {"metric": "utmos", "goal": ">= 3.9"},
+            "constraints": {"utmos": ">= 3.9"},
+            "plan": {"push_to_git": True, "repo": "a/b"},
+        }
     )
     assert spec.plan.repo == "a/b"
 
 
 # -- PLAN.md is written and its failures are visible --------------------------
+
 
 def _mini_state(tmp_path: Path):
     from onit.research.state import CampaignState
@@ -86,15 +95,20 @@ class _StubCritic:
 
     def next_hypothesis(self, state, ledger):
         return {
-            "variable": "epochs", "change": "6->8", "params": {"epochs": 8},
+            "variable": "epochs",
+            "change": "6->8",
+            "params": {"epochs": 8},
             "rationale": "stub",
         }
 
 
 def test_write_plan_creates_plan_md(tmp_path: Path) -> None:
     spec = CampaignSpec.from_dict(
-        {"id": "m20", "target": {"metric": "utmos", "goal": ">= 3.9"},
-         "constraints": {"utmos": ">= 3.9"}}
+        {
+            "id": "m20",
+            "target": {"metric": "utmos", "goal": ">= 3.9"},
+            "constraints": {"utmos": ">= 3.9"},
+        }
     )
     state = _mini_state(tmp_path)
     path = write_plan(tmp_path, spec, state)
@@ -107,12 +121,17 @@ def test_plan_error_is_journaled_not_swallowed(tmp_path: Path) -> None:
     from onit.research.campaign import CampaignController
 
     spec = CampaignSpec.from_dict(
-        {"id": "m20fail", "target": {"metric": "utmos", "goal": ">= 3.9"},
-         "constraints": {"utmos": ">= 3.9"}}
+        {
+            "id": "m20fail",
+            "target": {"metric": "utmos", "goal": ">= 3.9"},
+            "constraints": {"utmos": ">= 3.9"},
+        }
     )
     ctrl = CampaignController(spec=spec, root=tmp_path, critic=_StubCritic())
-    with mock.patch("onit.research.plan.write_plan", side_effect=OSError("disk full")), \
-         mock.patch.object(type(ctrl), "_check_stop_rules"):
+    with (
+        mock.patch("onit.research.plan.write_plan", side_effect=OSError("disk full")),
+        mock.patch.object(type(ctrl), "_check_stop_rules"),
+    ):
         try:
             ctrl.step()
         except Exception:
@@ -124,17 +143,22 @@ def test_plan_error_is_journaled_not_swallowed(tmp_path: Path) -> None:
 
 # -- the repo remote wiring ----------------------------------------------------
 
+
 def test_ensure_repo_remote_sets_origin(tmp_path: Path) -> None:
     import subprocess
 
     subprocess.run(["git", "init"], cwd=tmp_path, capture_output=True)
-    with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "t"}), \
-         mock.patch("urllib.request.urlopen") as ur:
+    with (
+        mock.patch.dict("os.environ", {"GITHUB_TOKEN": "t"}),
+        mock.patch("urllib.request.urlopen") as ur,
+    ):
         ur.return_value.__enter__.return_value.read.return_value = b"{}"
         result = ensure_repo_remote(tmp_path, "owner/efficientspeech-2")
     url = subprocess.run(
-        ["git", "remote", "get-url", "origin"], cwd=tmp_path,
-        capture_output=True, text=True,
+        ["git", "remote", "get-url", "origin"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
     assert url == "https://github.com/owner/efficientspeech-2.git"
     assert "origin" in result
@@ -145,8 +169,7 @@ def test_ensure_repo_remote_is_idempotent(tmp_path: Path) -> None:
 
     subprocess.run(["git", "init"], cwd=tmp_path, capture_output=True)
     env = {"GITHUB_TOKEN": "t"}
-    with mock.patch.dict("os.environ", env), \
-         mock.patch("urllib.request.urlopen") as ur:
+    with mock.patch.dict("os.environ", env), mock.patch("urllib.request.urlopen") as ur:
         ur.return_value.__enter__.return_value.read.return_value = b"{}"
         ensure_repo_remote(tmp_path, "owner/r1")
         again = ensure_repo_remote(tmp_path, "owner/r1")
@@ -189,8 +212,10 @@ def test_ensure_repo_remote_creates_missing_repo(tmp_path: Path) -> None:
             return resp
         raise AssertionError(path)
 
-    with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "t"}), \
-         mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+    with (
+        mock.patch.dict("os.environ", {"GITHUB_TOKEN": "t"}),
+        mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
+    ):
         ensure_repo_remote(tmp_path, "owner/r3")
     assert created["post"]["name"] == "r3"
     assert created["post"]["private"] is True

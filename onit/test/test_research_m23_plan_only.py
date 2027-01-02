@@ -136,12 +136,20 @@ def test_plan_only_uses_llm_when_available(tmp_path: Path):
         assert messages[0]["role"] == "system"
         return json.dumps(
             {
-                "sota": [{"name": "Kokoro-82M", "score": 4.4, "metric": "MOS", "source": "https://x"}],
+                "sota": [
+                    {"name": "Kokoro-82M", "score": 4.4, "metric": "MOS", "source": "https://x"}
+                ],
                 "gap": "the gap",
                 "analysis": "reachable, with these risks",
                 "risks": ["r1"],
                 "stages": [
-                    {"name": "s1", "goal": "g", "steps": ["a"], "checkpoints": ["c"], "fallback": "f"}
+                    {
+                        "name": "s1",
+                        "goal": "g",
+                        "steps": ["a"],
+                        "checkpoints": ["c"],
+                        "fallback": "f",
+                    }
                 ],
             }
         )
@@ -191,7 +199,13 @@ def test_full_pipeline_unchanged_when_iterate_enabled(tmp_path: Path):
         critic=type(
             "C",
             (),
-            {"next_hypothesis": lambda self, s, l: {"change": "x", "variable": "hidden", "params": {}}},
+            {
+                "next_hypothesis": lambda self, s, l: {
+                    "change": "x",
+                    "variable": "hidden",
+                    "params": {},
+                }
+            },
         )(),
     )
     result = ctrl.run()

@@ -81,14 +81,11 @@ class TestPlanPhaseProgressLines:
 
     def test_phase_event(self):
         assert (
-            rc._progress_line({"event": "phase", "phase": "research"})
-            == "research: phase research"
+            rc._progress_line({"event": "phase", "phase": "research"}) == "research: phase research"
         )
 
     def test_plan_push_event(self):
-        line = rc._progress_line(
-            {"event": "plan_push", "result": "pushed"}
-        )
+        line = rc._progress_line({"event": "plan_push", "result": "pushed"})
         assert "plan push" in line and "pushed" in line
 
     def test_plan_published_event(self):
@@ -98,7 +95,5 @@ class TestPlanPhaseProgressLines:
         assert "published" in line and "pushed" in line and "o/r" in line
 
     def test_plan_published_without_push(self):
-        line = rc._progress_line(
-            {"event": "plan_published", "result": {"push": "skipped"}}
-        )
+        line = rc._progress_line({"event": "plan_published", "result": {"push": "skipped"}})
         assert "push: skipped" in line

@@ -66,11 +66,17 @@ def test_update_plan_progress_replaces_only_the_block(tmp_path):
     plan_path = tmp_path / "PLAN.md"
     plan_path.write_text(plan_text)
 
-    root_state = {"status": "running", "phase": "iterate", "iteration_counter": 2,
-                  "best": {"score": 1.4, "iteration": 2},
-                  "spend": {"gpu_hours": 0.3, "wall_s": 42.0},
-                  "iterations": [{"n": 1, "score": 0.7, "status": "ok"},
-                                 {"n": 2, "score": 1.4, "status": "ok"}]}
+    root_state = {
+        "status": "running",
+        "phase": "iterate",
+        "iteration_counter": 2,
+        "best": {"score": 1.4, "iteration": 2},
+        "spend": {"gpu_hours": 0.3, "wall_s": 42.0},
+        "iterations": [
+            {"n": 1, "score": 0.7, "status": "ok"},
+            {"n": 2, "score": 1.4, "status": "ok"},
+        ],
+    }
     path, updated = update_plan_progress(tmp_path, spec, root_state)
     assert updated is True
     new_text = path.read_text()
@@ -88,8 +94,13 @@ def test_update_plan_progress_is_idempotent_when_unchanged(tmp_path):
     spec = _spec(tmp_path)
     plan_text = render_comprehensive_plan({"stages": [], "sources": []}, spec)
     (tmp_path / "PLAN.md").write_text(plan_text)
-    state = {"status": "running", "iteration_counter": 0, "best": None,
-             "spend": {}, "iterations": []}
+    state = {
+        "status": "running",
+        "iteration_counter": 0,
+        "best": None,
+        "spend": {},
+        "iterations": [],
+    }
     _, first = update_plan_progress(tmp_path, spec, state)
     assert first is True
     _, second = update_plan_progress(tmp_path, spec, state)
@@ -109,9 +120,7 @@ def test_update_plan_progress_skips_markerless_plan(tmp_path):
 # --------------------------------------------------------------------------
 def test_plan_phase_flows_into_iterate(tmp_path):
     spec = _spec(tmp_path)
-    ctrl = CampaignController(
-        spec, tmp_path, bench_fn=lambda w, c: 2.0, train_fn=_Train()
-    )
+    ctrl = CampaignController(spec, tmp_path, bench_fn=lambda w, c: 2.0, train_fn=_Train())
     assert ctrl._run_plan_only() is None  # hands back to the iterate loop
     assert ctrl.state.data["phase"] == "plan"
     assert ctrl.state.data["status"] == "running"
@@ -136,9 +145,7 @@ def test_full_run_reaches_target_and_plan_shows_progress(tmp_path):
 
 def test_plan_only_spec_still_stops_planned(tmp_path):
     spec = _spec(tmp_path, phases=("research", "plan"))
-    ctrl = CampaignController(
-        spec, tmp_path, bench_fn=lambda w, c: 2.0, train_fn=_Train()
-    )
+    ctrl = CampaignController(spec, tmp_path, bench_fn=lambda w, c: 2.0, train_fn=_Train())
     outcome = ctrl.run(max_wall_s=60)
     assert outcome["status"] == "planned"
     assert outcome["phase"] == "plan"
@@ -149,9 +156,7 @@ def test_plan_only_spec_still_stops_planned(tmp_path):
 # --------------------------------------------------------------------------
 def test_resume_from_planned_enters_iterate(tmp_path):
     spec = _spec(tmp_path)
-    ctrl = CampaignController(
-        spec, tmp_path, bench_fn=lambda w, c: 2.0, train_fn=_Train()
-    )
+    ctrl = CampaignController(spec, tmp_path, bench_fn=lambda w, c: 2.0, train_fn=_Train())
     ctrl._run_plan_only()
     ctrl.state.set_status("planned", "plan-only")  # simulate the old stop
     events: list[dict] = []
@@ -188,20 +193,28 @@ class _FakeUI:
 def test_heartbeat_reports_without_prompting(tmp_path, monkeypatch):
     ui = _FakeUI()
     (tmp_path / "state.json").write_text(
-        json.dumps({"status": "running", "phase": "iterate",
-                    "iteration_counter": 3,
-                    "best": {"score": 1.2, "iteration": 3},
-                    "spend": {"gpu_hours": 0.5, "wall_s": 90.0}})
+        json.dumps(
+            {
+                "status": "running",
+                "phase": "iterate",
+                "iteration_counter": 3,
+                "best": {"score": 1.2, "iteration": 3},
+                "spend": {"gpu_hours": 0.5, "wall_s": 90.0},
+            }
+        )
     )
-    line = research_cmd._heartbeat_line(
-        json.loads((tmp_path / "state.json").read_text())
-    )
+    line = research_cmd._heartbeat_line(json.loads((tmp_path / "state.json").read_text()))
     assert "running" in line and "iteration 3" in line and "1.2" in line
 
 
 def test_heartbeat_line_skips_noiseless_repeat(tmp_path):
-    state = {"status": "running", "phase": "iterate", "iteration_counter": 1,
-             "best": {"score": 0.5}, "spend": {"gpu_hours": 0.1, "wall_s": 10.0}}
+    state = {
+        "status": "running",
+        "phase": "iterate",
+        "iteration_counter": 1,
+        "best": {"score": 0.5},
+        "spend": {"gpu_hours": 0.1, "wall_s": 10.0},
+    }
     assert research_cmd._heartbeat_line(state) == research_cmd._heartbeat_line(state)
 
 
@@ -229,9 +242,17 @@ def test_ui_resume_of_planned_campaign_continues(tmp_path, monkeypatch):
     )
     (root / "RESEARCH.md").write_text("# research\n")
     (root / "state.json").write_text(
-        json.dumps({"spec_id": "m32-ui", "status": "planned", "phase": "plan",
-                    "iteration_counter": 0, "best": None, "spend": {},
-                    "iterations": []})
+        json.dumps(
+            {
+                "spec_id": "m32-ui",
+                "status": "planned",
+                "phase": "plan",
+                "iteration_counter": 0,
+                "best": None,
+                "spend": {},
+                "iterations": [],
+            }
+        )
     )
 
     launched: dict = {}
@@ -245,9 +266,7 @@ def test_ui_resume_of_planned_campaign_continues(tmp_path, monkeypatch):
     class _FakeSpec:
         task = "null"
 
-    monkeypatch.setattr(
-        research_cmd, "_default_root", lambda spec_path: root
-    )
+    monkeypatch.setattr(research_cmd, "_default_root", lambda spec_path: root)
 
     async def _fake_run(self=None):
         return None
@@ -258,13 +277,17 @@ def test_ui_resume_of_planned_campaign_continues(tmp_path, monkeypatch):
     def _fake_campaign(spec_path, root_arg, max_wall_s=None, progress=None):
         launched["spec"] = str(spec_path)
         launched["root"] = str(root_arg)
-        return {"status": "target_met", "phase": "iterate", "iteration_counter": 1,
-                "best": {"score": 2.0, "iteration": 1}, "spend": {}, "iterations": []}
+        return {
+            "status": "target_met",
+            "phase": "iterate",
+            "iteration_counter": 1,
+            "best": {"score": 2.0, "iteration": 1},
+            "spend": {},
+            "iterations": [],
+        }
 
     monkeypatch.setattr(camp, "run_campaign", _fake_campaign)
-    monkeypatch.setattr(
-        "onit.ui.research_cmd.MAX_CHUNKS", 1, raising=False
-    )
+    monkeypatch.setattr("onit.ui.research_cmd.MAX_CHUNKS", 1, raising=False)
 
     # _run uses to_thread over a closure that imports run_campaign lazily;
     # patch the module the closure imports from
@@ -284,9 +307,17 @@ def test_ui_resume_of_plan_only_campaign_still_bounces(tmp_path, monkeypatch):
     (root / "RESEARCH.md").write_text("# research\n")
     (root / "PLAN.md").write_text("# Plan\n")
     (root / "state.json").write_text(
-        json.dumps({"spec_id": "m32-po", "status": "planned", "phase": "plan",
-                    "iteration_counter": 0, "best": None, "spend": {},
-                    "iterations": []})
+        json.dumps(
+            {
+                "spec_id": "m32-po",
+                "status": "planned",
+                "phase": "plan",
+                "iteration_counter": 0,
+                "best": None,
+                "spend": {},
+                "iterations": [],
+            }
+        )
     )
 
     class _Agent:

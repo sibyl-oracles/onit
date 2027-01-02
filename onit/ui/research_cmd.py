@@ -230,10 +230,7 @@ def _plan_completion_summary(root: Path) -> str:
             lines.append(f"  artifact: {root / name} ({f.stat().st_size} bytes)")
     if push or repo:
         lines.append(f"  published: {repo or 'remote'} -- {push}")
-    lines.append(
-        "  next: review RESEARCH.md/PLAN.md;"
-        " extend the spec's phases to enable iterating"
-    )
+    lines.append("  next: review RESEARCH.md/PLAN.md; extend the spec's phases to enable iterating")
     return "\n".join(lines)
 
 
@@ -336,10 +333,7 @@ def _progress_line(event: dict) -> str | None:
         phase = event.get("phase")
         if phase == "brief":
             task = event.get("task")
-            return (
-                f"research: launch -- parsing brief"
-                + (f" (task: {task})" if task else "")
-            )
+            return f"research: launch -- parsing brief" + (f" (task: {task})" if task else "")
         if phase == "repo_named":
             return f"research: launch -- repository {event.get('repo')}"
         if phase == "repo_resolved":
@@ -644,9 +638,7 @@ async def cmd_research(agent, arg: str) -> str:
             f"Spec:   {spec_path}\n"
             f"Task:   {parsed.task}  target {parsed.metric} {parsed.goal}\n"
             f"Root:   {spec_path.parent}\n"
-            "Status: launching (streams below); \\research stop cancels."
-            + reset_note
-            + dep_note
+            "Status: launching (streams below); \\research stop cancels." + reset_note + dep_note
         )
 
     pos, flags, errors = _flags(tokens)
@@ -760,9 +752,11 @@ async def cmd_research(agent, arg: str) -> str:
                 try:
                     import yaml as _yaml
 
-                    _spec_data = _yaml.safe_load(
-                        (root / "campaign.yaml").read_text()
-                    ) if (root / "campaign.yaml").exists() else {}
+                    _spec_data = (
+                        _yaml.safe_load((root / "campaign.yaml").read_text())
+                        if (root / "campaign.yaml").exists()
+                        else {}
+                    )
                     iterate_on = "iterate" in (_spec_data or {}).get("phases", [])
                 except Exception:
                     iterate_on = False
@@ -791,9 +785,7 @@ async def cmd_research(agent, arg: str) -> str:
                             if "iterate" not in _phases:
                                 _phases.append("iterate")
                                 _data["phases"] = _phases
-                                spec_yaml.write_text(
-                                    _yaml2.safe_dump(_data, sort_keys=False)
-                                )
+                                spec_yaml.write_text(_yaml2.safe_dump(_data, sort_keys=False))
                         except Exception:
                             _data = None
                         if _data is not None:
@@ -830,9 +822,10 @@ async def cmd_research(agent, arg: str) -> str:
                 try:
                     for line in (root / "journal.jsonl").read_text().splitlines()[::-1]:
                         entry = _rjson.loads(line)
-                        if entry.get("event") == "budget_decision" and entry.get(
-                            "action"
-                        ) == "conclude":
+                        if (
+                            entry.get("event") == "budget_decision"
+                            and entry.get("action") == "conclude"
+                        ):
                             rec = str(entry.get("recommendation", "")).strip()
                             break
                 except Exception:
@@ -852,8 +845,7 @@ async def cmd_research(agent, arg: str) -> str:
             flags.setdefault("root", str(root))
             if not resume_note:
                 resume_note = (
-                    f"\nResuming: iteration {prev.get('iteration_counter', 0)},"
-                    f" status {status}."
+                    f"\nResuming: iteration {prev.get('iteration_counter', 0)}, status {status}."
                 )
 
     # verb == "run"
@@ -889,9 +881,7 @@ async def cmd_research(agent, arg: str) -> str:
 
             _spec_yaml = _yaml3.safe_load(spec_path.read_text()) or {}
             if isinstance(_spec_yaml.get("phases"), list):
-                root_probe.joinpath("spec.json").write_text(
-                    _json.dumps(_spec_yaml, sort_keys=True)
-                )
+                root_probe.joinpath("spec.json").write_text(_json.dumps(_spec_yaml, sort_keys=True))
         except Exception:
             pass
 

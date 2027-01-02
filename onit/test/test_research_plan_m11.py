@@ -49,10 +49,7 @@ class TestPlanWritten:
         # M32: the plan is the binding contract now; the hard constraint
         # lives in the Constraints section (loop-rendered) or the spec
         # echo (planner-rendered), and the contract note is always present.
-        assert (
-            "params: < 10M" in text
-            or "params" in text.lower()
-        )
+        assert "params: < 10M" in text or "params" in text.lower()
         assert "Binding contract" in text
 
     def test_plan_contains_strategy_history(self, tmp_path):

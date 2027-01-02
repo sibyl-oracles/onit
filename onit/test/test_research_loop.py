@@ -182,8 +182,7 @@ class TestControllerRun:
         result = run_campaign(p, tmp_path / "camp")
         assert result["status"] == "concluded"
         reasons = [
-            json.loads(l)
-            for l in (tmp_path / "camp" / "journal.jsonl").read_text().splitlines()
+            json.loads(l) for l in (tmp_path / "camp" / "journal.jsonl").read_text().splitlines()
         ]
         recs = [r for r in reasons if r.get("event") == "budget_decision"]
         assert recs and recs[-1].get("decision") == "conclude"
@@ -231,8 +230,7 @@ class TestControllerRun:
         assert len(result["iterations"]) >= 3
         assert ctrl._pivot_count >= 1
         events = [
-            json.loads(l).get("event")
-            for l in (root / "journal.jsonl").read_text().splitlines()
+            json.loads(l).get("event") for l in (root / "journal.jsonl").read_text().splitlines()
         ]
         assert events.count("strategy_pivot") == ctrl._pivot_count
 

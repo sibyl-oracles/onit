@@ -5,6 +5,7 @@ keychain under service 'onit'. The env-only check made publish die with
 "GITHUB_TOKEN not set" on exactly the box where setup had stored the
 token — the user's reported failure shape.
 """
+
 import subprocess
 from pathlib import Path
 from unittest import mock

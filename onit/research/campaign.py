@@ -660,7 +660,9 @@ class CampaignController:
         if "wall_clock" in reason:
             # Extensions buy iterations, not time: the wall-clock budget is
             # not the critic's to extend, so this stays a plain stop.
-            self.state.journal("budget_exhausted", reason=reason, decision="wall_clock_not_extendable")
+            self.state.journal(
+                "budget_exhausted", reason=reason, decision="wall_clock_not_extendable"
+            )
             return False
         if deadline is not None and time.monotonic() > deadline:
             # The wall guard owns the clock: never extend past it.
@@ -683,9 +685,7 @@ class CampaignController:
         )
         if decision.action == "extend" and decision.extension > 0:
             old = self.spec.budget.max_iterations
-            self.spec.budget.max_iterations = (
-                (old or 0) + decision.extension
-            )
+            self.spec.budget.max_iterations = (old or 0) + decision.extension
             self._extension_count += 1
             # Persisted: both the extension count (the cap) and the raised
             # ceiling (spec.json is reloaded on every resume and would
