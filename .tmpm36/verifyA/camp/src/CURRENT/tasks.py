@@ -88,7 +88,9 @@ def _null_train(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
 def _null_bench(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
     meta = json.loads((workdir / "artifact.meta.json").read_text())
     seed = max(0, int(meta["seed"]))
-    return {"score": seed / (seed + 1.0), "params_m": 1.0, "rtf": 0.1}
+    # M36 code lever: bench the seed twice and average (variance cut)
+    seed2 = (seed + 1) % (2 ** 31)
+    return {"score": (seed / (seed + 1.0) + seed2 / (seed2 + 1.0)) / 2.0, "params_m": 1.0, "rtf": 0.1}
 
 
 _NULL_PROTOCOL = BenchProtocol(
