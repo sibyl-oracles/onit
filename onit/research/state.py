@@ -57,7 +57,14 @@ class CampaignState:
     # -- persistence ------------------------------------------------------
     def _load(self) -> None:
         if self.state_path.exists():
-            self.data = json.loads(self.state_path.read_text())
+            loaded = json.loads(self.state_path.read_text())
+            # M33: a state.json from an older or hand-written checkpoint may
+            # lack keys the controller expects (e.g. ``iterations``).  Keep
+            # the recorded values, fill the rest from the schema -- resuming
+            # must never crash on a stale checkpoint.
+            for key, default in self.data.items():
+                loaded.setdefault(key, json.loads(json.dumps(default)))
+            self.data = loaded
 
     def save(self) -> None:
         _atomic_write_json(self.state_path, self.data)

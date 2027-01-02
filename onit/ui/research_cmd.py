@@ -776,21 +776,53 @@ async def cmd_research(agent, arg: str) -> str:
                         " iterate phase (PLAN.md is the binding contract)."
                     )
                 else:
-                    note = (
-                        "\\research resume: the campaign is plan-only"
-                        " (phases=[research, plan]) and its plan is published.\n"
-                        f"Plan:   {plan_path if plan_path.exists() else '(missing)'}\n"
-                        "The iterate phase is not enabled yet -- extend the"
-                        " spec's phases to run experiments."
-                    )
-                    if plan_path.exists():
+                    # M33: a spec written by a pre-M32 brief still says
+                    # phases=[research, plan].  Resume means "continue from
+                    # the last stage", so upgrade the spec to the full arc
+                    # instead of bouncing with "extend the spec's phases".
+                    # Plan-only remains available by editing the spec by
+                    # hand -- but a resume is an explicit request to go on.
+                    spec_yaml = root / "campaign.yaml"
+                    if spec_yaml.exists():
                         try:
-                            text = plan_path.read_text()
-                            head = "\n".join(text.splitlines()[:12])
-                            note += "\n\n" + head
+                            import yaml as _yaml2
+
+                            _data = _yaml2.safe_load(spec_yaml.read_text()) or {}
+                            _phases = list(_data.get("phases") or [])
+                            if "iterate" not in _phases:
+                                _phases.append("iterate")
+                                _data["phases"] = _phases
+                                spec_yaml.write_text(
+                                    _yaml2.safe_dump(_data, sort_keys=False)
+                                )
                         except Exception:
-                            pass
-                    return note
+                            _data = None
+                        if _data is not None:
+                            resume_note = (
+                                "\nResuming from the published plan: the spec's"
+                                " phases upgraded to [research, plan, iterate]"
+                                " -- entering the iterate phase (PLAN.md is the"
+                                " binding contract)."
+                            )
+                            pos = [str(spec_yaml)]
+                            flags.setdefault("root", str(root))
+                    else:
+                        note = (
+                            "\\research resume: the campaign is plan-only"
+                            " (phases=[research, plan]) and its plan is"
+                            " published.\n"
+                            f"Plan:   {plan_path if plan_path.exists() else '(missing)'}\n"
+                            "The iterate phase is not enabled yet -- extend"
+                            " the spec's phases to run experiments."
+                        )
+                        if plan_path.exists():
+                            try:
+                                text = plan_path.read_text()
+                                head = "\n".join(text.splitlines()[:12])
+                                note += "\n\n" + head
+                            except Exception:
+                                pass
+                        return note
             # M21: a concluded campaign has a written recommendation in its
             # journal; resuming it would burn iterations against a decided
             # outcome, so surface the conclusion instead of silently rerunning.
@@ -819,9 +851,11 @@ async def cmd_research(agent, arg: str) -> str:
             # falls through to the shared run tail with this root forced
             pos = [str(spec_path)]
             flags.setdefault("root", str(root))
-            resume_note = (
-                f"\nResuming: iteration {prev.get('iteration_counter', 0)}, status {status}."
-            )
+            if not resume_note:
+                resume_note = (
+                    f"\nResuming: iteration {prev.get('iteration_counter', 0)},"
+                    f" status {status}."
+                )
 
     # verb == "run"
     if not pos:
@@ -836,6 +870,8 @@ async def cmd_research(agent, arg: str) -> str:
     import json as _json
 
     root_probe = Path(flags.get("root") or str(_default_root(str(spec_path))))
+    # M33: the resume branch already wrote its own note -- do not overwrite
+    # it with the generic probe note.
     if not resume_note and (root_probe / "state.json").exists():
         try:
             _prev = _json.loads((root_probe / "state.json").read_text())
@@ -845,6 +881,20 @@ async def cmd_research(agent, arg: str) -> str:
             )
         except Exception:
             resume_note = "\nResuming from the checkpointed state."
+    # M33: keep spec.json in step with the upgraded campaign.yaml -- run()
+    # rewrites it from spec.raw on every launch, so a stale phases there
+    # would resurrect the plan-only spec on the next resume.
+    if spec_path.suffix != ".json":
+        try:
+            import yaml as _yaml3
+
+            _spec_yaml = _yaml3.safe_load(spec_path.read_text()) or {}
+            if isinstance(_spec_yaml.get("phases"), list):
+                root_probe.joinpath("spec.json").write_text(
+                    _json.dumps(_spec_yaml, sort_keys=True)
+                )
+        except Exception:
+            pass
 
     root = flags.get("root") or str(_default_root(str(spec_path)))
     import asyncio
