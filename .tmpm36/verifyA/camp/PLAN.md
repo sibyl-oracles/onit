@@ -123,13 +123,14 @@ Improvements:
 
 <!-- progress:start -->
 - status: **running** -- plan published; iterating (PLAN.md is the binding contract)
-- iteration: 1 / 10
-- best: none yet
-- spend: {'gpu_hours': 0.0, 'usd': 0.0, 'wall_s': 0.0}
+- iteration: 2 / 10
+- best: 0.5 (iteration 1, metric score)
+- spend: {'gpu_hours': 0.01, 'usd': 0.0, 'wall_s': 2.067980833002366}
 
 | iter | score | status |
 | --- | --- | --- |
-| 1 | - | running |
+| 2 | - | running |
+| 1 | 0.5000 | ok |
 <!-- progress:end -->
 ## References
 
