@@ -100,6 +100,14 @@ def parse_hypothesis(raw: dict[str, Any], spec: CampaignSpec) -> Hypothesis:
     for k, v in params.items():
         if isinstance(v, (list, dict)):
             raise SpecError(f"hypothesis.params.{k}: must be a scalar (got {type(v).__name__})")
+    # M34: invariant 1 -- ONE variable changed per iteration.  A proposal
+    # that carries several trainer knobs at once is not an experiment, it
+    # is a config rewrite: reject it so the controller re-asks with the
+    # one-change rule in the journal.
+    if len(params) > 1:
+        raise SpecError(
+            f"hypothesis.params: one change per iteration (got {len(params)}: {sorted(params)})"
+        )
     return Hypothesis(
         change=str(raw["change"]),
         variable=str(raw["variable"]),
