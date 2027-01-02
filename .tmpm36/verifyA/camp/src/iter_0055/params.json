@@ -1,8 +1,0 @@
-{
-  "iteration": 55,
-  "params": {
-    "seed": 55,
-    "epochs": 64
-  },
-  "score": 0.9821428571428571
-}

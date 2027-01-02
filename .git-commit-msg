@@ -1,7 +1,0 @@
-M34.2: the one-change invariant is enforced on critic proposals
-
-- critic.parse_hypothesis: a proposal carrying more than one trainer knob
-  is rejected (4/22 hypotheses in the live campaign proposed 2-5 params at
-  once, e.g. epochs=128 + hidden=384 + lr + vocoder -- config rewrites, not
-  experiments). The controller journals the rejection and re-asks.
-- tests: LLM-critic and restrategize suites pass with the new guard.

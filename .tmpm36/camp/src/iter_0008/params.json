@@ -1,8 +1,0 @@
-{
-  "iteration": 8,
-  "params": {
-    "seed": 8,
-    "batch_size": 16
-  },
-  "score": -4.724917
-}

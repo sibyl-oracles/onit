@@ -1,8 +1,0 @@
-{
-  "iteration": 35,
-  "params": {
-    "seed": 35,
-    "weight_decay": 0.0001
-  },
-  "score": 0.9722222222222222
-}
