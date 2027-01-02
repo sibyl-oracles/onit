@@ -140,17 +140,17 @@ Improvements:
 
 <!-- progress:start -->
 - status: **running** -- plan published; iterating (PLAN.md is the binding contract)
-- iteration: 7 / 10
-- best: 0.8571428571428571 (iteration 6, metric score)
-- spend: {'gpu_hours': 0.060000000000000005, 'usd': 0.0, 'wall_s': 21.611637917958433}
+- iteration: 8 / 10
+- best: 0.875 (iteration 7, metric score)
+- spend: {'gpu_hours': 0.07, 'usd': 0.0, 'wall_s': 23.66558483496192}
 
 | iter | score | status |
 | --- | --- | --- |
-| 7 | - | running |
+| 8 | - | running |
+| 7 | 0.8750 | ok |
 | 6 | 0.8571 | ok |
 | 5 | 0.8333 | ok |
 | 4 | 0.8000 | ok |
-| 3 | 0.7500 | ok |
 <!-- progress:end -->
 ## References
 
