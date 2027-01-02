@@ -121,17 +121,30 @@ def prepare_ljspeech(data_root: Path) -> Path:
     return dataset
 
 
-def _split_ids(metadata_csv: Path) -> tuple[list[str], list[str]]:
-    """Frozen utterance-id split: every _VAL_STRIDE-th id -> val."""
+def _split_ids(metadata_csv: Path) -> tuple[list[str], list[str], dict[str, str]]:
+    """Frozen utterance-id split: every _VAL_STRIDE-th id -> val.
+
+    Returns (train_ids, val_ids, id -> normalized transcript).  The transcript
+    map is what train/bench feed the model: synthesizing from the utterance
+    ID ("lj001-0001") instead of the text made every mel a fixed 10 frames and
+    every utterance ~0.1 s of near-silence -- no hyperparameter could move
+    UTMOS off its floor (the M36 regression).
+    """
     ids: list[str] = []
+    texts: dict[str, str] = {}
     with metadata_csv.open() as fh:
         for line in fh:
             if line.strip():
-                ids.append(line.split("|", 1)[0].strip())
+                parts = line.split("|")
+                ids.append(parts[0].strip())
+                if len(parts) > 2:
+                    texts[parts[0].strip()] = parts[2].strip().lower()
+                elif len(parts) > 1:
+                    texts[parts[0].strip()] = parts[1].strip().lower()
     ids.sort()
     val = [i for n, i in enumerate(ids) if n % _VAL_STRIDE == 0][: _VAL_SAMPLES * 4]
     train = [i for n, i in enumerate(ids) if n % _VAL_STRIDE != 0]
-    return train, val
+    return train, val, texts
 
 
 # ---------------------------------------------------------------------------
@@ -141,6 +154,12 @@ def _split_ids(metadata_csv: Path) -> tuple[list[str], list[str]]:
 _N_FFT = 1024
 _HOP = 256
 _N_MELS = 80
+
+# M36: frames-per-duration-unit, measured from data: mel frames per character
+# on LJSpeech val = 5.26-6.84 (median 5.56).  The duration head emits softplus
+# values near 1.0, so this scale maps one duration unit to one character's
+# worth of frames.  (The old 24.0 stretched a 151-char sentence to 42 s.)
+_DUR_SCALE = 5.5
 
 
 def _load_wav(path: Path, sample_rate: int = 22050) -> tuple[Any, int]:
@@ -338,7 +357,14 @@ def _griffin_lim(mel: Any, n_iter: int = 24) -> Any:
     for _ in range(n_iter):
         est = torch.stft(snd, _N_FFT, _HOP, window=window, return_complex=True).abs()
         snd = torch.istft(est.to(torch.complex64) * phase, _N_FFT, _HOP, window=window)
-    return snd.clamp(-1.0, 1.0)
+    snd = snd.clamp(-1.0, 1.0)
+    # M36: peak-normalize.  The mel inversion is amplitude-blind (log-mel
+    # loses absolute gain), so Griffin-Lim returned ~0.0003-peak whisper --
+    # UTMOS floor ~1.5 on real scores even with a working scorer.
+    peak = float(snd.abs().max())
+    if peak > 0:
+        snd = snd * (0.95 / peak)
+    return snd
 
 
 def _wer(refs: list[str], hyps: list[str]) -> tuple[float, bool]:
@@ -381,7 +407,7 @@ def _ljspeech_train(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
 
     data_root = Path(ctx.get("data_root") or (workdir.parent.parent / "data"))
     dataset = prepare_ljspeech(data_root)
-    train_ids, _val_ids = _split_ids(dataset / "metadata.csv")
+    train_ids, _val_ids, texts = _split_ids(dataset / "metadata.csv")
     wav_dir = dataset / "wavs"
 
     hidden = int(ctx.get("hidden", 128))
@@ -404,16 +430,37 @@ def _ljspeech_train(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
                 continue
             wav, _ = _load_wav(wav_path)
             mel = _mel(wav)  # (N_MELS, T)
-            ids = torch.tensor([_text_to_ids(str(wid))], dtype=torch.long)
-            m_out, _d = model(ids)
-            target = mel.T.mean(dim=0, keepdim=True).expand(m_out.shape[1], -1)[:, : m_out.shape[1]]
-            # mean-pool the target to the model's frame count
+            # M36: feed the transcript, not the utterance id -- the id string
+            # ("lj001-0001") gave a fixed 10-frame mel and ~0.1 s audio.
+            ids = torch.tensor([_text_to_ids(texts.get(str(wid), str(wid)))], dtype=torch.long)
+            m_out, dur = model(ids)
+            # M36: length the output by the duration head.  Expand each text
+            # frame by its predicted duration so synthesis length tracks the
+            # utterance instead of freezing at len(text) frames.
+            d = dur[0].reshape(-1).clamp(min=1.0)
+            reps = torch.repeat_interleave(
+                torch.ones(m_out.shape[1]), (d * _DUR_SCALE).round().long()
+            )
+            if reps.numel() == 0 or int(reps.sum()) < 2:
+                reps = torch.ones(max(2, m_out.shape[1]))
+            idx = torch.clamp(
+                torch.round(
+                    torch.linspace(0, m_out.shape[1] - 1, int(reps.sum()))
+                ).long(),
+                0,
+                m_out.shape[1] - 1,
+            )
+            m_stretch = m_out[0].index_select(0, idx)  # (T_stretch, N_MELS)
             target = (
-                torch.nn.functional.adaptive_avg_pool1d(mel.unsqueeze(0), m_out.shape[1])
+                torch.nn.functional.adaptive_avg_pool1d(mel.unsqueeze(0), m_stretch.shape[0])
                 .squeeze(0)
                 .T
             )
-            loss = loss_fn(m_out[0], target)
+            # mel prediction on the stretched path + a duration loss pulling
+            # the predicted total toward the true frame count.
+            loss = loss_fn(m_stretch, target) + 0.1 * loss_fn(
+                d.sum(), torch.tensor(float(mel.shape[1]))
+            )
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -452,7 +499,7 @@ def _ljspeech_bench(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
 
     data_root = Path(ctx.get("data_root") or (workdir.parent.parent / "data"))
     dataset = prepare_ljspeech(data_root)
-    _train_ids, val_ids = _split_ids(dataset / "metadata.csv")
+    _train_ids, val_ids, texts = _split_ids(dataset / "metadata.csv")
     val_ids = val_ids[:_VAL_SAMPLES]
     wav_dir = dataset / "wavs"
 
@@ -479,9 +526,22 @@ def _ljspeech_bench(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
     synth_wavs = []
     with torch.no_grad():
         for wid, wav in zip(refs, wavs):
-            ids = torch.tensor([_text_to_ids(str(wid))], dtype=torch.long)
-            m_out, _dur = model(ids)
-            synth_wavs.append(_griffin_lim(m_out[0].detach()))
+            # M36: the transcript is the synthesis input (see _split_ids);
+            # the duration head stretches the mel to a speech-like length.
+            ids = torch.tensor([_text_to_ids(texts.get(str(wid), str(wid)))], dtype=torch.long)
+            m_out, dur = model(ids)
+            d = dur[0].reshape(-1).clamp(min=1.0)
+            reps = torch.repeat_interleave(
+                torch.ones(m_out.shape[1]), (d * _DUR_SCALE).round().long()
+            )
+            if reps.numel() == 0 or int(reps.sum()) < 2:
+                reps = torch.ones(max(2, m_out.shape[1]))
+            idx = torch.clamp(
+                torch.round(torch.linspace(0, m_out.shape[1] - 1, int(reps.sum()))).long(),
+                0,
+                m_out.shape[1] - 1,
+            )
+            synth_wavs.append(_griffin_lim(m_out[0].index_select(0, idx).detach()))
     utmos, utmos_real = _utmos_score(synth_wavs[:_VAL_SAMPLES])
 
     # intelligibility: synthesize from the model's mel path and compare --
@@ -493,7 +553,7 @@ def _ljspeech_bench(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
     t0 = time.monotonic()
     with torch.no_grad():
         for wid in val_ids[:_RTF_SAMPLES]:
-            ids = torch.tensor([_text_to_ids(str(wid))], dtype=torch.long)
+            ids = torch.tensor([_text_to_ids(texts.get(str(wid), str(wid)))], dtype=torch.long)
             model(ids)
     synth_wall = time.monotonic() - t0
     audio_s = sum(float(len(w)) / 22050.0 for w in wavs[:_RTF_SAMPLES])

@@ -72,6 +72,12 @@ class CampaignController:
         self.root = Path(root)
         self.state = CampaignState(self.root, spec.id)
         self._recover_orphaned_iterations()
+        # M36: the evolving codebase.  ``self.codebase`` maps relative file
+        # name -> current source for the experiment modules the critic may
+        # rewrite.  It is seeded by _resolve_task from the task module and
+        # updated by every accepted code hypothesis; the frozen bench is
+        # never in it.  Must exist BEFORE _resolve_task seeds it.
+        self.codebase: dict[str, str] = {}
         # Task resolution (M6): spec.task names a registry entry; the null
         # task stays the default and the fixture callables still win if the
         # caller injected them (back-compat with the M0 test suite).
@@ -176,13 +182,54 @@ class CampaignController:
     def _resolve_task(self) -> dict[str, Any] | None:
         name = getattr(self.spec, "task", "null")
         if not name or name == "null":
+            # M36.1: the null fixture is also a codebase -- a code hypothesis
+            # against ``null`` rewrites the fixture trainer module, so even
+            # the offline test fixture exercises implement -> execute -> eval.
+            try:
+                from onit.research import tasks as _tasks
+
+                task = _tasks.get_task("null")
+                self._seed_codebase(task)
+            except Exception:  # noqa: BLE001 -- seeding is best-effort
+                return None
             return None
         try:
             from onit.research import tasks as _tasks  # registers on import
 
-            return _tasks.get_task(name)
+            task = _tasks.get_task(name)
+            # M36: seed the critic-rewritable codebase from the task module
+            # so a code hypothesis is a rewrite of the real running source.
+            self._seed_codebase(task)
+            return task
         except KeyError:
             return None
+
+    def _seed_codebase(self, task: dict[str, Any] | None) -> None:
+        """M36: copy the task's trainer module source into self.codebase."""
+        if task is None:
+            return
+        try:
+            fn = task.get("train")
+            # A function's own __module__ (not type(fn).__module__ -- that is
+            # 'builtins' for plain functions) names the module that defines
+            # it; sys.modules[that].__file__ is the source on disk.
+            mod = sys.modules.get(getattr(fn, "__module__", "")) if fn else None
+            path = getattr(mod, "__file__", None) if mod else None
+            # M36.1: seed from the durable tasks module file.  A previous
+            # code hypothesis rebinds REGISTRY to a campaign-local module
+            # (``campaign_code_*``); seeding from that copy would give a
+            # fresh campaign a one-off test module instead of the real
+            # trainer, and no code lever would ever render.
+            if self.spec.task in ("", "null") or (
+                mod and mod.__name__.startswith("campaign_code_")
+            ):
+                from onit.research import tasks as _tasks
+
+                path = _tasks.__file__
+            if path and Path(path).exists():
+                self.codebase[Path(path).name] = Path(path).read_text()
+        except Exception as exc:  # noqa: BLE001 -- codebase seeding is best-effort
+            self.state.journal("codebase_seed_error", error=str(exc))
 
     def _train_default(self, workdir: Path, ctx: dict[str, Any]) -> float:
         if self.task is not None:
@@ -329,6 +376,87 @@ class CampaignController:
         )
 
     # -- M11/M20: the living plan --------------------------------------------
+    # -- M36: the code-writing loop --------------------------------------------
+    BENCH_FROZEN_MARKERS = ("def bench", "def _bench", "def score")
+
+    def _apply_code(self, files: dict[str, str], n: int) -> str | None:
+        """Apply a critic code proposal to the campaign codebase.
+
+        Writes the rewritten source into ``root/src/CURRENT/``, reloads the
+        task module from it, and updates the in-memory registry so the next
+        ``train``/``bench`` call runs the critic's code.  Returns None on
+        success, or an error string (the hypothesis is then failed).
+        """
+        import importlib.util
+
+        code_dir = self.root / "src" / "CURRENT"
+        code_dir.mkdir(parents=True, exist_ok=True)
+        for fname, content in files.items():
+            # The bench is frozen by contract: a proposal that edits the
+            # scoring path is rejected before it lands (belt over braces --
+            # parse_hypothesis already rejects these).
+            for marker in self.BENCH_FROZEN_MARKERS:
+                if marker in content:
+                    return f"{fname}: edits the frozen bench ({marker})"
+            (code_dir / fname).write_text(content)
+            self.codebase[fname] = content
+        # Reload every rewritten file as a fresh module and rebind the task
+        # registry entry.  A file that does not import fails here -- the
+        # campaign keeps its previous, working code.
+        if self.task is not None:
+            new_task = dict(self.task)
+        else:
+            # M36.1: a null-task campaign rewrites the seeded tasks module;
+            # start from the registry entry so a rewrite that does not define
+            # train/bench cannot leave the task an empty dict (KeyError later).
+            from onit.research import tasks as _tasks
+
+            new_task = dict(_tasks.REGISTRY.get(self.spec.task or "null") or {})
+        for fname in files:
+            path = code_dir / fname
+            spec = importlib.util.spec_from_file_location(f"campaign_code_{n}_{fname[:-3]}", path)
+            if spec is None or spec.loader is None:
+                return f"{fname}: could not build a module spec"
+            try:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = mod  # M35 snapshot reads sys.modules
+                spec.loader.exec_module(mod)
+            except Exception as exc:  # noqa: BLE001 -- a broken rewrite is feedback
+                return f"{fname}: import failed: {exc}"
+            for key in ("train", "bench"):
+                fn = getattr(mod, key, None)
+                if callable(fn):
+                    new_task[key] = fn
+            proto = getattr(mod, "PROTOCOL", None) or getattr(mod, "_LJSPEECH_PROTOCOL", None)
+            if proto:
+                new_task["protocol"] = proto
+        if self.task is not None or self.spec.task in ("", "null"):
+            # M36.1: a null-task campaign rebinds too -- the rewritten module
+            # supplies train/bench directly (the fixture callables are plain
+            # functions, so the rebind makes the rewrite actually run).  The
+            # REGISTRY entry is NOT overwritten: it is global state shared by
+            # every campaign and test in the process, and a campaign-local
+            # rewrite must not replace the canonical fixture for the next one.
+            self.task = new_task
+            self._train = self._train_default
+            self._bench = self._bench_default
+        st = self.state
+        st.journal("code_applied", n=n, files=sorted(files))
+        self._emit("code_applied", iteration=n, files=sorted(files))
+        return None
+
+    def _render_code_lever(self, lever: dict[str, Any]) -> dict[str, str] | None:
+        """Render a rule-table code lever against the current codebase."""
+        if not self.codebase:
+            return None
+        from onit.research.critic import NullCritic
+
+        for fname, source in self.codebase.items():
+            rewritten = NullCritic._rewrite_trainer(source, lever)
+            if rewritten and rewritten != source:
+                return {fname: rewritten}
+        return None
+
     def _snapshot_code(self, iteration: int, ctx: dict[str, Any], score: Any = None) -> Path:
         """M35: freeze the code+config behind one iteration into ``src/``.
 
@@ -373,7 +501,8 @@ class CampaignController:
             # The effective template: the task module's source, so the repo
             # shows what actually ran even without installing the package.
             if self.task is not None:
-                mod = sys.modules.get(type(self.task["train"]).__module__)
+                fn = self.task.get("train")
+                mod = sys.modules.get(getattr(fn, "__module__", "")) if fn else None
                 if mod is not None and getattr(mod, "__file__", None):
                     cur = root / "src" / "CURRENT"
                     cur.mkdir(parents=True, exist_ok=True)
@@ -848,8 +977,14 @@ class CampaignController:
         # a malformed or metric-relaxing proposal is journaled and retried as
         # a no-change re-ask (invariant 5) rather than crashing the loop.
         hypothesis = None
+        raw = None
         try:
             raw = self.critic.next_hypothesis(st, self.ledger)
+            # M36.1: the critic sees the codebase so its rule table can skip
+            # code levers that cannot render against this trainer.
+            for critic_obj in (self.critic, getattr(self.critic, "fallback", None)):
+                if critic_obj is not None and hasattr(critic_obj, "codebase"):
+                    critic_obj.codebase = dict(self.codebase)
             if self._critic_violation and hasattr(raw, "get"):
                 raw = dict(raw)
                 raw.setdefault("params", {})
@@ -870,12 +1005,59 @@ class CampaignController:
             st.journal("hypothesis_rejected", error=str(exc))
         finally:
             self._critic_violation = []
+        # M36.1: a rule-table code proposal names a lever; the controller owns
+        # the codebase, so it renders the actual rewrite BEFORE validation.
+        # (The render used to be gated on ``hypothesis is None``, but a lever
+        # proposal with empty params validates cleanly -- so the rewrite was
+        # never attached and the iteration silently trained with NO change.)
+        if (
+            raw is not None
+            and raw.get("code_lever")
+            and hypothesis is not None
+            and not hypothesis.code
+        ):
+            rendered = self._render_code_lever(raw["code_lever"])
+            if rendered:
+                try:
+                    hypothesis = self._validated_hypothesis({**raw, "code": rendered})
+                except Exception as exc:  # noqa: BLE001 -- rejected rewrites are feedback
+                    st.journal("hypothesis_rejected", error=str(exc))
+            else:
+                # The lever does not apply to this trainer: fall back to the
+                # scalar lever this rotation would have taken instead of
+                # spending an iteration on an empty hypothesis.
+                st.journal("code_lever_unrenderable", lever=raw["code_lever"])
+                hypothesis = None  # the empty params={} proposal must not run
         if hypothesis is not None:
             st.journal("hypothesis", n=n, **hypothesis.as_dict())
 
         # Invariant 1/2: one change, measured by the frozen bench.
         train_ctx: dict[str, Any] = {"seed": st.data["iteration_counter"]}
+        code_iteration = False
         if hypothesis is not None:
+            if hypothesis.code:
+                # M36: this iteration's ONE change is source code, not knobs.
+                # Materialize the rewrite into the campaign's codebase, reload
+                # the module from disk, and journal the diff.  A rewrite that
+                # fails to load is a failed hypothesis: journaled, iteration
+                # marked code_error, loop continues (never fatal).
+                code_iteration = True
+                err = self._apply_code(hypothesis.code, n)
+                if err:
+                    wall = time.monotonic() - start
+                    self._emit(
+                        "iteration_end",
+                        iteration=n,
+                        score=float("nan"),
+                        status="code_error",
+                        reason=err,
+                    )
+                    st.finish_iteration(
+                        n, float("nan"), status="code_error", metrics={"reason": err}
+                    )
+                    st.journal("code_error", n=n, error=err)
+                    self._ledger_append(n, float("nan"), status="code_error")
+                    return n
             train_ctx.update(hypothesis.params)
         # Heartbeat (M10.1): stamp liveness before the (possibly long) train
         # call so a stalled or killed run is visible in status/report.

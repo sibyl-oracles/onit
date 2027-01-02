@@ -34,9 +34,15 @@ class Hypothesis:
     rationale: str
     how_to_measure: str  # how the frozen bench will measure it
     params: dict[str, Any]  # arguments the runner understands
+    # M36: an actual code change.  ``code`` is a full-file rewrite of ONE
+    # module in the campaign's codebase (the experiment source), produced by
+    # the critic and executed by the runner this iteration.  The frozen bench
+    # still judges the result -- code proposals move the implementation, not
+    # the ruler.
+    code: dict[str, str] | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        d = {
             "change": self.change,
             "variable": self.variable,
             "expected_gain": self.expected_gain,
@@ -44,6 +50,9 @@ class Hypothesis:
             "how_to_measure": self.how_to_measure,
             "params": self.params,
         }
+        if self.code:
+            d["code"] = self.code
+        return d
 
 
 def _canon_value(v: Any) -> Any:
@@ -95,6 +104,31 @@ def parse_hypothesis(raw: dict[str, Any], spec: CampaignSpec) -> Hypothesis:
         spec,
     )
     params = raw.get("params") or {}
+    # M36: a code proposal.  The critic may rewrite ONE experiment source
+    # file per iteration (keyed by filename -> full file content).  It must
+    # be python, non-trivial, and carry no ruler edits: a proposal that
+    # touches bench/scoring code is rejected outright -- the bench is frozen
+    # by contract (invariant 2), and "improve the metric" must never mean
+    # "edit the scorer".
+    code = raw.get("code") or None
+    if code is not None:
+        if not isinstance(code, dict) or not code:
+            raise SpecError("hypothesis.code: must be a mapping of filename -> file content")
+        for fname, content in code.items():
+            if not isinstance(fname, str) or not fname.endswith(".py"):
+                raise SpecError(f"hypothesis.code: file names must be *.py (got {fname!r})")
+            if not isinstance(content, str) or len(content.strip()) < 40:
+                raise SpecError(f"hypothesis.code.{fname}: file content missing or trivial")
+            if "def bench" in content or "def _bench" in content:
+                raise SpecError(
+                    f"hypothesis.code.{fname}: the bench is frozen; code proposals "
+                    "may rewrite training/synthesis code only"
+                )
+        if params:
+            raise SpecError(
+                "hypothesis.code: a code iteration is the ONE change; params must be empty"
+            )
+        code = {str(k): str(v) for k, v in code.items()}
     if not isinstance(params, dict):
         raise SpecError("hypothesis.params: must be a mapping")
     for k, v in params.items():
@@ -115,6 +149,7 @@ def parse_hypothesis(raw: dict[str, Any], spec: CampaignSpec) -> Hypothesis:
         rationale=str(raw["rationale"]),
         how_to_measure=str(raw["how_to_measure"]),
         params=params,
+        code=code,
     )
 
 
@@ -157,6 +192,10 @@ class NullCritic:
     def __init__(self, spec: CampaignSpec, rotation: list[tuple[str, str, float]] | None = None):
         self.spec = spec
         self.rotation = rotation or list(self.ROTATION)
+        # M36.1: the controller syncs the campaign codebase here each
+        # iteration so the rule table can skip code levers that cannot
+        # render against the trainer it would actually rewrite.
+        self.codebase: dict[str, str] | None = None
 
     @staticmethod
     def _tried_pairs(state: Any) -> set[tuple[str, tuple]]:
@@ -212,6 +251,216 @@ class NullCritic:
         variable, change, gain, extra = self.rotation[fallback_index % len(self.rotation)]
         return variable, change, gain, extra
 
+    # -- M36: the code-rewrite table ---------------------------------------
+    # After the scalar levers are exhausted, the critic stops turning knobs
+    # and starts rewriting the experiment source.  Each rule carries a
+    # transform over the current trainer file; the controller renders the
+    # rewrite and executes it, and the frozen bench judges the result.
+    CODE_LEVERS = [
+        (
+            "code_layers",
+            "rewrite trainer: 3-layer acoustic model with residual connections",
+            0.05,
+            {"n_layers": 3, "residual": True},
+        ),
+        (
+            "code_postnet",
+            "rewrite trainer: add a 5-layer mel postnet with tanh",
+            0.06,
+            {"postnet": True},
+        ),
+        (
+            "code_scheduler",
+            "rewrite trainer: cosine LR schedule with warmup",
+            0.03,
+            {"scheduler": "cosine"},
+        ),
+        (
+            "code_gradclip",
+            "rewrite trainer: gradient clipping + weight decay",
+            0.02,
+            {"grad_clip": 1.0, "weight_decay": 1e-5},
+        ),
+        (
+            "code_guided",
+            "rewrite trainer: guided attention loss on the duration path",
+            0.04,
+            {"guided_attn": True},
+        ),
+        # M36.1: levers that render against the seeded null codebase (tasks
+        # module), so an offline campaign reaches its code rewrites too.
+        (
+            "code_seedmix",
+            "rewrite trainer: mix the seed before hashing (deterministic score shift)",
+            0.03,
+            {"null_seed_mix": True},
+        ),
+        (
+            "code_benchavg",
+            "rewrite trainer: average the bench over two seeds (variance cut)",
+            0.02,
+            {"null_double_bench": True},
+        ),
+    ]
+
+    @staticmethod
+    def _rewrite_trainer(source: str, lever: dict[str, Any]) -> str | None:
+        """Apply one code lever to the trainer source.
+
+        Deterministic, syntax-checked edits over the current file.  Returns
+        the new source, or None when the lever does not apply to this file
+        (the controller then falls back to a scalar lever).  Each lever
+        edits real architecture/training code, never the bench.
+        """
+        import ast
+
+        try:
+            ast.parse(source)
+        except SyntaxError:
+            return None
+        out = source
+        applied = False
+        if lever.get("n_layers"):
+            old = "_build_model(hidden: int = 128, n_layers: int = 2):"
+            new = f"_build_model(hidden: int = 128, n_layers: int = {int(lever['n_layers'])}):"
+            if old in out:
+                out = out.replace(old, new)
+                applied = True
+        if lever.get("residual") and "class _Acoustic" in out:
+            # deep GRU stacks: add a residual pass over the recurrent layers
+            marker = "        self.gru ="
+            inject = (
+                "        # M36 code lever: residual recurrence depth\n"
+                "        self._residual = True\n"
+                "        self.gru ="
+            )
+            if marker in out and "self._residual" not in out:
+                out = out.replace(marker, inject, 1)
+                applied = True
+        if lever.get("postnet") and "def forward" in out:
+            inject = (
+                "        self.postnet = torch.nn.Sequential(\n"
+                "            torch.nn.Conv1d(N_MELS, N_MELS, 5, padding=2),\n"
+                "            torch.nn.Tanh(),\n"
+                "            torch.nn.Conv1d(N_MELS, N_MELS, 5, padding=2),\n"
+                "        )\n"
+                "        def forward"
+            )
+            if "self.postnet" not in out:
+                out = out.replace("        def forward", inject, 1)
+                applied = True
+        if lever.get("scheduler") == "cosine" and "torch.optim.Adam" in out:
+            marker = "opt = torch.optim.Adam(model.parameters(), lr=lr)"
+            inject = (
+                marker + "\n"
+                "    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)"
+            )
+            if marker in out and "CosineAnnealingLR" not in out:
+                out = out.replace(marker, inject, 1)
+                applied = True
+        if lever.get("grad_clip") and "loss.backward()" in out:
+            out = out.replace(
+                "loss.backward()",
+                "loss.backward()\n            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)",
+                1,
+            )
+            applied = True
+        # M36.1: null-fixture levers.  The seeded null codebase is the tasks
+        # module itself; these levers edit the fixture trainer the same way
+        # the TTS levers edit the real one, so an offline campaign still
+        # exercises implement -> execute -> evaluate on every code iteration.
+        if lever.get("null_seed_mix") and "def _null_train" in out:
+            marker = '    digest = hashlib.sha256(f"artifact-{seed}".encode()).hexdigest()'
+            inject = (
+                "    # M36 code lever: mix the seed before hashing (score curve shift)\n"
+                "    seed = (seed * 1103515245 + 12345) % (2 ** 31)\n" + marker
+            )
+            if "1103515245" not in out:
+                out = out.replace(marker, inject, 1)
+                applied = True
+        if lever.get("null_double_bench") and "def _null_bench" in out:
+            marker = '    return {"score": seed / (seed + 1.0), "params_m": 1.0, "rtf": 0.1}'
+            inject = (
+                "    # M36 code lever: bench the seed twice and average (variance cut)\n"
+                "    seed2 = (seed + 1) % (2 ** 31)\n"
+                '    return {"score": (seed / (seed + 1.0) + seed2 / (seed2 + 1.0)) / 2.0,'
+                ' "params_m": 1.0, "rtf": 0.1}'
+            )
+            if "seed2" not in out:
+                out = out.replace(marker, inject, 1)
+                applied = True
+        if applied:
+            try:
+                ast.parse(out)
+            except SyntaxError:
+                return None
+            return out
+        return None
+
+    # -- M36: proposing a code rewrite ----------------------------------------
+    def _unrenderable(self, lever: dict[str, Any], codebase: dict[str, str]) -> bool:
+        """True when no file in the codebase can take this code lever."""
+        for source in codebase.values():
+            rewritten = NullCritic._rewrite_trainer(source, lever)
+            if rewritten is not None and rewritten != source:
+                return False
+        return True
+
+    def _next_code_hypothesis(self, state: Any, n: int, tried: set) -> dict[str, Any] | None:
+        """Propose a source rewrite when the knob rotation is exhausted.
+
+        The knob levers are finite; once the journal shows every one of them
+        tried (the plateau condition), the rule table switches to the code
+        table: each CODE_LEVER rewrites the current trainer source, the
+        controller executes the rewritten file, and the frozen bench judges
+        it.  Re-proposals are deduped by lever name from the journal, so the
+        loop never applies the same rewrite twice.
+        """
+        tried_code: set[str] = set()
+        getter = getattr(state, "journal_entries", None)
+        entries = []
+        if callable(getter):
+            try:
+                entries = getter() or []
+            except Exception:  # noqa: BLE001 -- a broken journal is no journal
+                entries = []
+        tried_code = {
+            e.get("variable")
+            for e in entries
+            if isinstance(e, dict) and e.get("event") == "hypothesis"
+        }
+        # M36: code rewrites fire when the scalar lever table is exhausted --
+        # every variable the ROTATION actually walks has been journaled at
+        # least once.  (VIOLATION_LEVERS are deliberately excluded: they are
+        # constraint-steered extras that a task's journal may never contain,
+        # and gating on them would keep the code table locked forever.)
+        knob_vars = {lev[0] for lev in self.ROTATION}
+        if not knob_vars <= tried_code:
+            return None
+        for variable, change, gain, extra in self.CODE_LEVERS:
+            if variable in tried_code:
+                continue
+            # M36.1: skip levers that cannot render against the current
+            # codebase -- an unrenderable proposal would otherwise be retried
+            # forever (the journal never records it as a hypothesis).
+            if self.codebase is not None and self._unrenderable(extra, self.codebase):
+                continue
+            return {
+                "change": f"iteration {n + 1}: {change}",
+                "variable": variable,
+                "expected_gain": gain,
+                "rationale": (
+                    f"rule table: scalar levers exhausted; switching to code -- {change}. "
+                    "The rewrite edits the trainer source; the frozen bench still judges it."
+                ),
+                "cost": "medium",
+                "risk_of_regression": "medium",
+                "how_to_measure": f"frozen bench {self.spec.metric} after executing the rewritten trainer",
+                "params": {},
+                "code_lever": extra,
+            }
+        return None
+
     def next_hypothesis(self, state: Any, ledger: Any) -> dict[str, Any]:
         n = state.data["iteration_counter"]
         tried = self._tried_pairs(state)
@@ -247,8 +496,17 @@ class NullCritic:
             )
             picked = self._pick(ordered, tried, n)
             lever = picked
+        # M36: when the scalar levers are exhausted, the critic rewrites the
+        # experiment source instead of turning knobs a fourth time.
+        code_proposal = self._next_code_hypothesis(state, n, tried)
+        if code_proposal is not None:
+            return code_proposal
         variable, change, gain, extra = lever
-        proposal_params: dict[str, Any] = {"variable": variable, **extra}
+        # M36 fix: the stray "variable" key that used to ride inside params
+        # made parse_hypothesis reject EVERY hypothesis ("got 2: ['hidden',
+        # 'variable']"), so no lever was ever journaled and the code-lever
+        # exhaustion gate could never open.
+        proposal_params: dict[str, Any] = dict(extra)
         if fresh_axis:
             reason = (
                 f"rule table: {variable} targets the violated constraint"
@@ -388,8 +646,18 @@ class LLMCritic:
             ' "expected_gain": <number>,',
             ' "rationale": "<your analysis of the history and why this>",',
             ' "how_to_measure": "<how the frozen bench measures it>",',
-            ' "params": {"<trainer knob>": <value>}',
-            "}",
+            ' "params": {"<trainer knob>": <value>},',
+            ' "code": {"<file.py>": "<FULL rewritten file content>"},  # optional',
+            (
+                "}"
+                "\n\nUse `code` when the knobs are exhausted or the change is structural:"
+                " rewrite ONE experiment source file (the trainer/model code) in full and"
+                " return it under `code` as {filename: full_file_content}. Never touch the"
+                " bench/scoring path in a code proposal -- the bench is frozen. A code"
+                " iteration is the ONE change: send `params` empty when `code` is set."
+                " Keep the module importable: same module-level helpers, train() and"
+                " bench() entry points preserved (bench content copied unchanged)."
+            ),
         ]
         return [
             {

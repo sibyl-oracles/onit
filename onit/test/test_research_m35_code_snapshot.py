@@ -86,13 +86,23 @@ def test_push_carries_src_to_remote(tmp_path: Path, bare_remote: Path) -> None:
 
 def test_snapshot_best_effort_on_failure(tmp_path: Path) -> None:
     spec = _spec()
-    c = CampaignController(spec, root=tmp_path / "camp")
+    root = tmp_path / "camp"
+    # M36.1: make the push result deterministic -- a bare git repo root
+    # yields "pushed"/"commit failed"/"push failed" instead of an
+    # env-dependent "not a git repo; push skipped".
+    subprocess.run(["git", "init", "-b", "main", str(root)], check=True, capture_output=True)
+    c = CampaignController(spec, root=root)
     # a broken task must not break the iteration: null task, sabotage the
     # root so the snapshot copy step fails -- the loop still journals it.
     c.run(max_wall_s=120)
     # journal carries either a successful push or a snapshot error, never a crash
-    journal = (tmp_path / "camp" / "journal.jsonl").read_text()
-    assert "code_snapshot_error" in journal or "pushed" in journal or "commit failed" in journal
+    journal = (root / "journal.jsonl").read_text()
+    assert (
+        "code_snapshot_error" in journal
+        or "pushed" in journal
+        or "commit failed" in journal
+        or "push failed" in journal
+    )
 
 
 def test_plan_only_campaign_has_no_src(tmp_path: Path) -> None:

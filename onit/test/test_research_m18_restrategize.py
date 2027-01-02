@@ -78,9 +78,11 @@ class TestCriticReadsJournal:
             prev_metrics={"utmos": 1.05},
         )
         raw = c.next_hypothesis(state, None)
-        # The next untried utmos lever is the lr lever.
+        # The next untried utmos lever is the lr lever.  (M34: the stray
+        # "variable" key no longer rides inside params -- it made
+        # parse_hypothesis reject every violation-steered hypothesis.)
         assert raw["variable"] == "utmos"
-        assert raw["params"] == {"variable": "utmos", "lr": 3e-4}
+        assert raw["params"] == {"lr": 3e-4}
 
     def test_no_violation_skips_tried_rotation_entries(self):
         c = NullCritic(_spec())
@@ -214,8 +216,7 @@ class TestDepsCacheFailedOptional:
             )
             # the failed optional dep must not run pip again
             specs = [
-                (c.args[1] if len(c.args) > 1 else c.kwargs.get("pkg"))
-                for c in run.call_args_list
+                (c.args[1] if len(c.args) > 1 else c.kwargs.get("pkg")) for c in run.call_args_list
             ]
             assert "fakemetric" not in [p for p in specs if p], (
                 "a failed optional dep was re-attempted after resume"
