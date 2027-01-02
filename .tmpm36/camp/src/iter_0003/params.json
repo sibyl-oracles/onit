@@ -1,8 +1,7 @@
 {
   "iteration": 3,
   "params": {
-    "seed": 3,
-    "epochs": 16
+    "seed": 3
   },
-  "score": -5.546517
+  "score": -6.103323
 }
