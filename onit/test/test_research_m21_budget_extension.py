@@ -11,19 +11,16 @@ before.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from unittest import mock
 
-import pytest
 import yaml
 
 from onit.research.campaign import CampaignController, run_campaign
 from onit.research.critic import (
     BUDGET_EXTENSION_GRANT,
     BUDGET_MAX_EXTENSIONS,
-    BudgetDecision,
     LLMCritic,
     LLMCriticBudget,
     NullCritic,
@@ -176,7 +173,6 @@ class TestControllerBudgetDecision:
         spec = CampaignSpec.load(spec_path)
         # M32: pin the deterministic rule table -- a live endpoint on the
         # test box would otherwise make the grant LLM-nondeterministic.
-        from onit.research.critic import NullCritic
 
         ctrl = CampaignController(
             spec, tmp_path / "camp",
@@ -200,7 +196,6 @@ class TestControllerBudgetDecision:
         spec = CampaignSpec.load(spec_path)
         root = tmp_path / "camp"
         # M32: deterministic critic -- see test_budget_stop above.
-        from onit.research.critic import NullCritic
 
         ctrl = CampaignController(
             spec, root,
@@ -280,7 +275,6 @@ class TestControllerBudgetDecision:
         root = tmp_path / "camp"
         # M32: deterministic critic -- the plan text must not depend on the
         # live endpoint's wording.
-        from onit.research.critic import NullCritic
 
         ctrl = CampaignController(
             spec, root,
@@ -319,7 +313,6 @@ class TestConcludedResumeNote:
             + "\n"
         )
         # Reopen: the state constructor loads the checkpointed data.
-        from onit.ui import research_cmd
 
         note = None
         # Drive the same logic the resume path uses, in isolation.

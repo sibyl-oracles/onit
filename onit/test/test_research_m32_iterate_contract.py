@@ -12,8 +12,7 @@ import pytest
 from onit.research.campaign import CampaignController, run_campaign
 from onit.research.plan import PROGRESS_END, PROGRESS_START, update_plan_progress
 from onit.research.planner import Planner, render_comprehensive_plan
-from onit.research.spec import CampaignSpec, SpecError
-from onit.research.state import CampaignState
+from onit.research.spec import CampaignSpec
 from onit.ui import research_cmd
 
 

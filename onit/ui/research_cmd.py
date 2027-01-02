@@ -508,7 +508,6 @@ async def cmd_research(agent, arg: str) -> str:
         _launch_loop = _asyncio.get_running_loop()
         launch_sink = _make_sink(chat_ui, _launch_loop)
         if chat_ui is not None:
-            from ..research.brief import parse_brief
             from ..research.spec import SpecError
 
             try:

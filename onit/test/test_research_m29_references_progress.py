@@ -26,7 +26,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
 
 from onit.research import planner as planner_mod
 from onit.research.planner import (
