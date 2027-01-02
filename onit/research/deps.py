@@ -55,8 +55,12 @@ TASK_DEPS: dict[str, dict[str, Any]] = {
         "required": ["numpy", "torch", "torchaudio"],
         # Real scorers.  Without utmosv2 the bench scores the mel proxy;
         # without jiwer (+ an ASR) it scores the character-error proxy.
+        # utmosv2 is GitHub-only (no PyPI wheel): pip needs the VCS extra.
         "optional": {
-            "utmosv2": "utmos (quality would be a journaled mel proxy)",
+            "utmosv2": {
+                "meaning": "utmos (quality would be a journaled mel proxy)",
+                "pip": "utmosv2 @ git+https://github.com/sarulab-speech/UTMOSv2.git",
+            },
             "jiwer": "wer (intelligibility would be a journaled proxy)",
         },
     },
@@ -69,8 +73,10 @@ _PIP_TIMEOUT_S = 1800
 Progress = Callable[[dict[str, Any]], None]
 
 
-def _pip_args(pkg: str) -> list[str]:
-    args = [sys.executable, "-m", "pip", "install", "--quiet", pkg]
+def _pip_args(pkg: str, spec: str | None = None) -> list[str]:
+    """pip argv for ``pkg``; ``spec`` overrides the requirement string (a
+    VCS URL like ``pkg @ git+...`` for packages PyPI does not host)."""
+    args = [sys.executable, "-m", "pip", "install", "--quiet", spec or pkg]
     if pkg == "torch" and platform.system() == "Linux":
         args += ["--index-url", _TORCH_CPU_INDEX]
     return args
@@ -250,6 +256,13 @@ def ensure_task_deps(
             except (OSError, json.JSONDecodeError, AttributeError):
                 previously_failed = set()
     for pkg, meaning in optional.items():
+        # M34: an optional dep may carry a dict {"meaning", "pip"} -- the
+        # pip override lets a GitHub-only package (utmosv2) install from
+        # its VCS URL instead of failing on a missing PyPI wheel.
+        pip_spec: str | None = None
+        if isinstance(meaning, dict):
+            pip_spec = meaning.get("pip")
+            meaning = meaning.get("meaning", "")
         if pkg in result["present"]:
             continue
         if pkg in previously_failed:
@@ -261,7 +274,7 @@ def ensure_task_deps(
         _emit(pkg=pkg, phase="installing")
         try:
             proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
-                _pip_args(pkg), capture_output=True, text=True, timeout=_PIP_TIMEOUT_S
+                _pip_args(pkg, pip_spec), capture_output=True, text=True, timeout=_PIP_TIMEOUT_S
             )
         except subprocess.TimeoutExpired:
             proc = None

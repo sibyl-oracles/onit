@@ -101,6 +101,13 @@ class CampaignController:
         self._critic_violation: list[str] = []
         # M11: strategy pivots executed (plateau -> journal + lever demotion).
         self._pivot_count = 0
+        # M34: how many iterations earlier launches already measured.  The
+        # pivot rules compare the score tail against the best-before-window;
+        # a resume that replays them against unchanged checkpointed scores
+        # burns the PIVOT_LIMIT budget without running new experiments.
+        self._evaluated_at_launch = len(
+            [it for it in self.state.data.get("iterations", []) if it.get("score") is not None]
+        )
         # M21: budget extensions granted by the critic.  A budget ceiling is
         # a strategy question, not a stop condition -- see _on_budget_stop.
         # The count lives in the checkpointed state: without persistence,
@@ -953,6 +960,14 @@ class CampaignController:
         return n
 
     def _check_stop_rules(self) -> None:
+        """Stop rules over the score history (called at the top of step()).
+
+        M34: pivot rules (plateau / regression) are floored inside -- they
+        fire only when at least half the window was measured by the current
+        launch, so a resume cannot re-fire a pivot on unchanged checkpointed
+        scores (the bug that exhausted a campaign at iteration 21 without
+        running new experiments).
+        """
         rules = self.spec.stop
         scores = self.state.scores
         best = self.state.data["best"]
@@ -1029,6 +1044,14 @@ class CampaignController:
                 if scores[: -rules.regression_patience]
                 else None
             )
+            # M34: the pivot floor -- a pivot counts only when at least half
+            # the window was measured by THIS launch.  Without it, every
+            # resume re-fires the same regression pivot on unchanged
+            # checkpointed scores and burns the pivot budget to exhaustion
+            # without a single new experiment.
+            new_scores = len(scores) - max(0, self._evaluated_at_launch)
+            if new_scores < max(1, (rules.regression_patience + 1) // 2):
+                return None
             if best_before is not None and all(s < best_before for s in tail):
                 # M15: a regression is a strategy problem, not a task
                 # problem -- the same logic that pivots a plateau applies

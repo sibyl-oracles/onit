@@ -246,6 +246,27 @@ def _progress_line(event: dict) -> str | None:
     if ev == "iteration_begin":
         change = event.get("change") or ""
         return f"research: iteration {n} started ({change})"
+    # M34: the strategy stream -- the critic's hypothesis, the violation
+    # feedback and the pivots are the events that show *why* the loop is
+    # doing what it does.  They were mapped nowhere before and dropped
+    # silently, which is why the campaign looked like it trained randomly.
+    if ev == "hypothesis":
+        variable = event.get("variable") or "?"
+        params = event.get("params") or {}
+        clean = {k: v for k, v in params.items() if k not in ("variable", "violated")}
+        return f"research: hypothesis iter {n} -- change {variable} {clean or ''}".rstrip()
+    if ev == "constraint_violation_feedback":
+        return (
+            f"research: iter {n} constraint feedback (streak "
+            f"{event.get('streak', 0)}/{event.get('patience', 0)}): "
+            f"{event.get('reason') or ''}"
+        )
+    if ev == "strategy_pivot":
+        kind = event.get("kind") or "plateau"
+        return (
+            f"research: strategy pivot ({kind}) -- {event.get('reason') or ''}"
+            " -- rotating to a fresh lever"
+        )
     if ev == "iteration_end":
         parts = [f"research: iteration {n}"]
         score = event.get("score")
@@ -963,10 +984,24 @@ async def cmd_research(agent, arg: str) -> str:
     try:
         result = await asyncio.to_thread(_run)
         if max_wall_s is None:
+            # M34: any "paused" checkpoint is relaunchable, not just the wall
+            # guard's.  A paused left by a regression/constraint-patience
+            # stop is a strategy checkpoint: the critic has the feedback in
+            # the journal and the next launch tries a fresh lever.  Only
+            # relaunch while the state keeps advancing (progress check
+            # below); a campaign that pauses at the same iteration twice
+            # without progress is done.
             for _chunk in range(MAX_CHUNKS - 1):
                 if result.get("status") != "paused":
                     break
+                _iter_before = _hbjson.loads(state_path.read_text()).get("iteration_counter", 0)
                 result = await asyncio.to_thread(_run)
+                try:
+                    _iter_after = _hbjson.loads(state_path.read_text()).get("iteration_counter", 0)
+                except Exception:
+                    _iter_after = _iter_before
+                if _iter_after <= _iter_before:
+                    break
     finally:
         # M32: the proactive heartbeat stops with the campaign -- it belongs
         # to this run only, and a cancelled or failed run must not leave it
@@ -985,6 +1020,16 @@ async def cmd_research(agent, arg: str) -> str:
             f"({guard * MAX_CHUNKS / 3600:.1f} h of continuous progress) "
             "\u2014 the campaign is checkpointed; run \\research run again to resume.)"
         )
+    # M34: the finish banner must reflect the *current* checkpoint, not the
+    # state at launch.  A campaign that relaunched through several guard
+    # chunks (M13/M34) leaves `result` describing the first chunk; the last
+    # state.json on disk is what the user needs to see.
+    try:
+        final_state = _hbjson.loads(state_path.read_text())
+        if isinstance(final_state, dict) and final_state.get("spec_id"):
+            result = final_state
+    except Exception:
+        pass
     return (
         "Research campaign finished.\n"
         + _fmt_status(result)

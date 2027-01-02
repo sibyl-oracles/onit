@@ -183,43 +183,59 @@ class TestCriticReadsJournal:
 
 
 class TestDepsCacheFailedOptional:
-    def test_failed_optional_not_reinstalled_on_resume(self, tmp_path):
+    def _with_fake_task(self, monkeypatch):
+        """A task manifest whose optional dep never installs (hermetic: the
+        M34 env has utmosv2/jiwer really installed, which would mask the
+        failure path)."""
+        from onit.research import deps as deps_mod
+
+        monkeypatch.setitem(
+            deps_mod.TASK_DEPS,
+            "tts-fake",
+            {"required": [], "optional": {"fakemetric": "quality would be a proxy"}},
+        )
+        return "tts-fake"
+
+    def test_failed_optional_not_reinstalled_on_resume(self, tmp_path, monkeypatch):
         from onit.research.deps import ensure_task_deps
 
+        task = self._with_fake_task(monkeypatch)
         depjson = tmp_path / "deps.json"
-        depjson.write_text(json.dumps({"failed": ["utmosv2"], "installed": [], "present": []}))
+        depjson.write_text(json.dumps({"failed": ["fakemetric"], "installed": [], "present": []}))
         events = []
         with (
             mock.patch("onit.research.deps.subprocess.run") as run,
             mock.patch("onit.research.deps._bootstrap_pip"),
         ):
             ensure_task_deps(
-                "tts-ljspeech",
+                task,
                 root=tmp_path,
                 progress=events.append,
             )
-            # jiwer may be present in the env; utmosv2 must not run pip.
-            pkgs = [
-                c.args[1] if len(c.args) > 1 else c.kwargs.get("pkg") for c in run.call_args_list
+            # the failed optional dep must not run pip again
+            specs = [
+                (c.args[1] if len(c.args) > 1 else c.kwargs.get("pkg"))
+                for c in run.call_args_list
             ]
-            assert "utmosv2" not in [p for p in pkgs if p], (
+            assert "fakemetric" not in [p for p in specs if p], (
                 "a failed optional dep was re-attempted after resume"
             )
         phases = [(e.get("pkg"), e.get("phase")) for e in events if e.get("event") == "dep"]
-        assert ("utmosv2", "proxy") in phases
+        assert ("fakemetric", "proxy") in phases
 
-    def test_first_failure_is_journaled_with_detail(self, tmp_path):
+    def test_first_failure_is_journaled_with_detail(self, tmp_path, monkeypatch):
         from onit.research.deps import ensure_task_deps
 
+        task = self._with_fake_task(monkeypatch)
         proc = mock.Mock(returncode=1, stderr="no such package", stdout="")
         with (
             mock.patch("onit.research.deps.subprocess.run", return_value=proc),
             mock.patch("onit.research.deps._bootstrap_pip"),
             mock.patch("onit.research.deps._pip_available", return_value=True),
         ):
-            ensure_task_deps("tts-ljspeech", root=tmp_path, progress=lambda e: None)
+            ensure_task_deps(task, root=tmp_path, progress=lambda e: None)
         data = json.loads((tmp_path / "deps.json").read_text())
-        assert "utmosv2" in data["failed"]
+        assert "fakemetric" in data["failed"]
 
 
 # ===========================================================================

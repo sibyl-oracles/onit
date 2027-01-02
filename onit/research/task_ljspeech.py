@@ -61,15 +61,15 @@ _VAL_STRIDE = 10
 # The frozen bench protocol text.  Changing any line invalidates every score
 # the task ever produced (frozen-protocol invariant, plan 6.5).
 _PROTOCOL_TEXT = """\
-tts-ljspeech frozen bench protocol (v2, frozen before the first v2 iteration):
+tts-ljspeech frozen bench protocol (v3, frozen before the first v3 iteration):
   data:      LJSpeech-1.1, 24 kHz, utterance-id split (every 10th id -> val)
   model:     tiny FastSpeech-style acoustic predictor (duration head + mel head)
              under 1M parameters, CPU-trainable
   synthesis: batch-1 mel prediction per val utterance, Griffin-Lim (24 it)
              vocoder proxy -- the bench scores the MODEL's own audio
   quality:   UTMOSv2 predicted MOS over the 16 synthesized val utterances
-             (pkg utmosv2 when installed; otherwise a mel-spectrogram proxy
-             in [1, 5], journaled as a proxy in the ledger notes)
+             (real pkg utmosv2 with its pretrained fusion_stage3 checkpoint;
+             without it a mel-spectrogram proxy in [1, 5], journaled as proxy)
   intel:     WER on the same 16 val utterances (jiwer + a small ASR when
              available; otherwise a character-error-rate proxy, journaled)
   speed:     RTF = synthesis wall time / audio seconds, CPU, batch 1, 8 samples
@@ -80,6 +80,10 @@ tts-ljspeech frozen bench protocol (v2, frozen before the first v2 iteration):
   v1 -> v2:  v1 scored UTMOS over the ground-truth validation wavs, which is
              constant in the model (2.3643 on every run) and unlearnable;
              v2 scores the model's synthesized audio instead.
+  v2 -> v3:  v2's utmosv2 call never loaded (wrong class name) so every v2
+             utmos was the ~1.05 mel proxy regardless of the model; v3
+             fixes the import and calls the real UTMOSv2 scorer.  v2
+             utmos/wer numbers are proxies and stay journaled as such.
 changing any line of this text invalidates every score ever produced (frozen).
 """
 
@@ -228,6 +232,23 @@ def _text_to_ids(text: str, max_len: int = 200) -> list[int]:
 # quality / intelligibility scorers (real when available, proxy otherwise)
 # ---------------------------------------------------------------------------
 
+_UTMOS_MODEL: Any = None  # cached UTMOSv2 (800 MB of weights: load once)
+
+
+def _utmos_model() -> Any:
+    """Load UTMOSv2 once; returns the model or None when unavailable."""
+    global _UTMOS_MODEL
+    if _UTMOS_MODEL is not None:
+        return _UTMOS_MODEL
+    try:
+        import torch as _torch
+        import utmosv2 as _uv2
+
+        _UTMOS_MODEL = _uv2.create_model(pretrained=True, device=_torch.device("cpu"))
+    except Exception:
+        _UTMOS_MODEL = None
+    return _UTMOS_MODEL
+
 
 def _utmos_score(wavs: list[Any]) -> tuple[float, bool]:
     """Mean UTMOSv2 MOS over wavs; returns (score, is_real).
@@ -235,12 +256,24 @@ def _utmos_score(wavs: list[Any]) -> tuple[float, bool]:
     Real UTMOS needs the ``utmosv2`` package; without it the mel-proxy
     substitutes and the caller must journal the proxy status.
     """
+    # v1.3 (M34): the package's API is ``create_model`` -> ``predict`` taking
+    # a raw waveform and returning an array of MOS.  The model is cached at
+    # module scope (800 MB of weights: loading it per call made the bench
+    # minutes slower per iteration).
     try:
-        from utmosv2 import UTMOSv2  # type: ignore[attr-defined]
+        import numpy as _np
 
-        model = UTMOSv2()
-        scores = [float(model.predict(wav)) for wav in wavs]
-        return sum(scores) / len(scores), True
+        model = _utmos_model()
+        if model is not None:
+            scores = [
+                float(
+                    _np.asarray(
+                        model.predict(data=wav.detach().cpu().numpy(), sr=22050, device="cpu")
+                    ).reshape(-1)[0]
+                )
+                for wav in wavs
+            ]
+            return sum(scores) / len(scores), True
     except Exception:
         pass
     # Mel-proxy MOS: mean log-mel energy mapped into [1, 5].  Deterministic,
@@ -494,10 +527,11 @@ def _proxy_wer(model, wavs: list[Any]) -> tuple[float, bool]:
     return sum(errs) / len(errs), False
 
 
-# The v1 protocol text, verbatim: v1 scored UTMOS over the ground-truth val
-# wavs, a constant the model cannot influence (the M10.2 bench bug).  Its
-# checksum is declared in _LJSPEECH_PROTOCOL.supercedes so campaigns frozen
-# on v1 may resume under the fixed v2 protocol (journaled revision).
+# The v1 and v2 protocol texts, verbatim: their checksums are declared in
+# _LJSPEECH_PROTOCOL.supercedes so campaigns frozen on an older protocol may
+# resume under the fixed one (journaled revision).  v1 scored UTMOS over the
+# ground-truth wavs (constant, unlearnable); v2's utmosv2 import was broken
+# so its utmos was always the ~1.05 mel proxy.
 _V1_PROTOCOL_TEXT = """\
 tts-ljspeech frozen bench protocol (v1, frozen before iteration 1):
   data:      LJSpeech-1.1, 24 kHz, utterance-id split (every 10th id -> val)
@@ -516,13 +550,47 @@ tts-ljspeech frozen bench protocol (v1, frozen before iteration 1):
 changing any line of this text invalidates every score ever produced (frozen).
 """
 
+# The v2 protocol text, verbatim (byte-identical to what shipped before the
+# M34 scorer fix): v2's utmosv2 call never loaded (wrong class name
+# ``UTMOSv2`` instead of ``create_model``), so every v2 utmos was the ~1.05
+# mel proxy no matter what the model did.  Campaigns frozen on v2 (their
+# bench/protocol.sha256 matches this text's checksum) resume under v3.
+_V2_PROTOCOL_TEXT = """\
+tts-ljspeech frozen bench protocol (v2, frozen before the first v2 iteration):
+  data:      LJSpeech-1.1, 24 kHz, utterance-id split (every 10th id -> val)
+  model:     tiny FastSpeech-style acoustic predictor (duration head + mel head)
+             under 1M parameters, CPU-trainable
+  synthesis: batch-1 mel prediction per val utterance, Griffin-Lim (24 it)
+             vocoder proxy -- the bench scores the MODEL's own audio
+  quality:   UTMOSv2 predicted MOS over the 16 synthesized val utterances
+             (pkg utmosv2 when installed; otherwise a mel-spectrogram proxy
+             in [1, 5], journaled as a proxy in the ledger notes)
+  intel:     WER on the same 16 val utterances (jiwer + a small ASR when
+             available; otherwise a character-error-rate proxy, journaled)
+  speed:     RTF = synthesis wall time / audio seconds, CPU, batch 1, 8 samples
+  scoring:   score = utmos - 10 * max(0, wer) - 0.5 * max(0, rtf - 1.0)
+             (WER above 0 and RTF above 1 are penalized linearly)
+  constraints check: params_m, rtf, utmos and wer are recorded with every
+             score in the ledger
+  v1 -> v2:  v1 scored UTMOS over the ground-truth validation wavs, which is
+             constant in the model (2.3643 on every run) and unlearnable;
+             v2 scores the model's synthesized audio instead.
+changing any line of this text invalidates every score ever produced (frozen).
+"""
+
 
 _LJSPEECH_PROTOCOL = BenchProtocol(
-    name="tts-ljspeech-v1",
+    name="tts-ljspeech-v3",
     metric="score",
     describe=_PROTOCOL_TEXT,
     score_fn=lambda workdir, ctx: _ljspeech_bench(workdir, ctx)["score"],
-    supercedes=(protocol_checksum(_V1_PROTOCOL_TEXT),),
+    supercedes=(
+        protocol_checksum(_V1_PROTOCOL_TEXT),
+        # v2, reconstructed byte-exact (its frozen sha256 matches every v2-era
+        # campaign's bench/protocol.sha256): the M34 scorer fix changed the
+        # protocol text, so the frozen marker needs the revision declared.
+        protocol_checksum(_V2_PROTOCOL_TEXT),
+    ),
 )
 
 

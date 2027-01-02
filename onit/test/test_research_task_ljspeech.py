@@ -69,7 +69,7 @@ class TestRegistry:
         entry = _registry_entry()
         assert entry["train"] is not None
         assert entry["bench"] is not None
-        assert entry["protocol"].name == "tts-ljspeech-v1"
+        assert entry["protocol"].name == "tts-ljspeech-v3"  # M34: real-UTMOS protocol
 
     def test_unknown_task_still_fails_loudly(self):
         from onit.research.tasks import get_task
