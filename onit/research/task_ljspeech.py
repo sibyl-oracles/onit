@@ -232,22 +232,34 @@ def _text_to_ids(text: str, max_len: int = 200) -> list[int]:
 # quality / intelligibility scorers (real when available, proxy otherwise)
 # ---------------------------------------------------------------------------
 
-_UTMOS_MODEL: Any = None  # cached UTMOSv2 (800 MB of weights: load once)
+_UTMOS_MODEL: Any = False  # False = not tried; True = loaded; None = load failed
+_UTMOS_MODEL_OBJ: Any = None  # the model itself (when _UTMOS_MODEL is True)
+_UTMOS_MODEL_ERROR: str | None = None
 
 
 def _utmos_model() -> Any:
     """Load UTMOSv2 once; returns the model or None when unavailable."""
     global _UTMOS_MODEL
-    if _UTMOS_MODEL is not None:
-        return _UTMOS_MODEL
+    global _UTMOS_MODEL_OBJ
+    global _UTMOS_MODEL_ERROR
+    if _UTMOS_MODEL is True:
+        return _UTMOS_MODEL_OBJ
+    if _UTMOS_MODEL is None:  # a previous load failed; do not retry per call
+        return None
     try:
         import torch as _torch
         import utmosv2 as _uv2
 
-        _UTMOS_MODEL = _uv2.create_model(pretrained=True, device=_torch.device("cpu"))
+        _UTMOS_MODEL_OBJ = _uv2.create_model(pretrained=True, device=_torch.device("cpu"))
+        _UTMOS_MODEL = True
     except Exception:
+        # M34: record WHY, so a proxy score can name its cause (the bench
+        # journals this into bench.meta.json / the ledger notes).
+        import traceback as _tb
+
         _UTMOS_MODEL = None
-    return _UTMOS_MODEL
+        _UTMOS_MODEL_ERROR = _tb.format_exc()[-500:]
+    return _UTMOS_MODEL_OBJ if _UTMOS_MODEL else None
 
 
 def _utmos_score(wavs: list[Any]) -> tuple[float, bool]:
@@ -275,7 +287,12 @@ def _utmos_score(wavs: list[Any]) -> tuple[float, bool]:
             ]
             return sum(scores) / len(scores), True
     except Exception:
-        pass
+        # M34: record WHY the real scorer failed -- the bench journals this
+        # into bench.meta.json so a proxy score always names its cause.
+        import traceback as _tb
+
+        global _UTMOS_MODEL_ERROR
+        _UTMOS_MODEL_ERROR = _tb.format_exc()[-500:]
     # Mel-proxy MOS: mean log-mel energy mapped into [1, 5].  Deterministic,
     # cheap, and honest -- the ledger records that it is a proxy.
 
@@ -483,18 +500,18 @@ def _ljspeech_bench(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
     rtf = synth_wall / audio_s if audio_s > 0 else float("inf")
 
     score = utmos - 10.0 * max(0.0, wer) - 0.5 * max(0.0, rtf - 1.0)
-    (workdir / "bench.meta.json").write_text(
-        json.dumps(
-            {
-                "utmos": utmos,
-                "utmos_real": utmos_real,
-                "wer": wer,
-                "wer_real": wer_real,
-                "rtf": rtf,
-                "params_m": _params_m(model),
-            }
-        )
-    )
+    bench_meta = {
+        "utmos": utmos,
+        "utmos_real": utmos_real,
+        "wer": wer,
+        "wer_real": wer_real,
+        "rtf": rtf,
+        "params_m": _params_m(model),
+    }
+    if not utmos_real and _UTMOS_MODEL_ERROR:
+        # M34: a proxy utmos carries its cause -- the scorer's exact failure.
+        bench_meta["utmos_proxy_reason"] = _UTMOS_MODEL_ERROR
+    (workdir / "bench.meta.json").write_text(json.dumps(bench_meta))
     return {
         "score": round(score, 6),
         "utmos": round(utmos, 4),

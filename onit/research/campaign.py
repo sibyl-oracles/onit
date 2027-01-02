@@ -788,7 +788,12 @@ class CampaignController:
                 raw.setdefault("params", {})
                 if isinstance(raw["params"], dict):
                     raw["params"] = dict(raw["params"])
-                    raw["params"]["violated"] = list(self._critic_violation)
+                    # M34: the violation list rides OUTSIDE params -- the
+                    # schema (invariant: scalar params only) rejects a list
+                    # inside params, and before this fix every violation-
+                    # steered hypothesis was rejected wholesale, so the loop
+                    # trained with NO change while claiming to steer.
+                    raw["violated"] = list(self._critic_violation)
                 raw["rationale"] = (
                     f"{raw.get('rationale', '')} [prior iteration violated: "
                     f"{', '.join(self._critic_violation)} -- steer to fix it]"
