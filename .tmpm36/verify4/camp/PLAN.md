@@ -126,14 +126,14 @@ Improvements:
 ## Progress
 
 <!-- progress:start -->
-- status: **running** -- plan published; iterating (PLAN.md is the binding contract)
+- status: **concluded** -- Stop optimizing. The metric is a proxy that follows N/(N+2) regardless of configuration; no lever (epochs, hidden, lr) changed the trend. Re-examine the evaluation harness/target (score >= 2.0 appears unreachable against a bounded ~1.0 proxy) before investing further compute.
 - iteration: 9 / 9
-- best: 0.8888888888888888 (iteration 8, metric score)
-- spend: {'gpu_hours': 0.08, 'usd': 0.0, 'wall_s': 29.072419250995154}
+- best: 0.9 (iteration 9, metric score)
+- spend: {'gpu_hours': 0.09, 'usd': 0.0, 'wall_s': 31.234469251008704}
 
 | iter | score | status |
 | --- | --- | --- |
-| 9 | - | running |
+| 9 | 0.9000 | ok |
 | 8 | 0.8889 | ok |
 | 7 | 0.8750 | ok |
 | 6 | 0.8571 | ok |
