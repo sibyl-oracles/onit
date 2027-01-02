@@ -29,7 +29,10 @@ def _spec_dict(**over) -> dict:
     d = {
         "id": "m36-code-loop",
         "task": "null",
-        "target": {"metric": "score", "goal": ">= 2.0"},  # unreachable: forces the loop through knob exhaustion into code rewrites
+        "target": {
+            "metric": "score",
+            "goal": ">= 2.0",
+        },  # unreachable: forces the loop through knob exhaustion into code rewrites
         "constraints": {"params": "< 10M"},
         "budget": {"max_iterations": 12},
         "phases": ["research", "plan", "iterate"],
@@ -181,7 +184,9 @@ def test_remote_carries_rewritten_code(tmp_path: Path, bare_remote: Path) -> Non
     root = tmp_path / "camp"
     _wire_remote(root, bare_remote)
     spec = _spec_dict()
-    c = CampaignController(CampaignSpec.from_dict(spec), root=root, critic=NullCritic(CampaignSpec.from_dict(spec)))
+    c = CampaignController(
+        CampaignSpec.from_dict(spec), root=root, critic=NullCritic(CampaignSpec.from_dict(spec))
+    )
     c.run(max_wall_s=240)
     scratch = tmp_path / "scratch"
     subprocess.run(["git", "clone", str(bare_remote), str(scratch)], check=True)
@@ -197,9 +202,7 @@ def test_no_rewrite_twice(tmp_path: Path) -> None:
     c = CampaignController(spec, root=tmp_path / "camp", critic=NullCritic(spec))
     c.run(max_wall_s=240)
     variables = [
-        e.get("variable")
-        for e in c.state.journal_entries()
-        if e.get("event") == "hypothesis"
+        e.get("variable") for e in c.state.journal_entries() if e.get("event") == "hypothesis"
     ]
     code_vars = [v for v in variables if v and v.startswith("code_")]
     assert len(code_vars) == len(set(code_vars)), "the same code lever was applied twice"

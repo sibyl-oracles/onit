@@ -444,9 +444,7 @@ def _ljspeech_train(workdir: Path, ctx: dict[str, Any]) -> dict[str, Any]:
             if reps.numel() == 0 or int(reps.sum()) < 2:
                 reps = torch.ones(max(2, m_out.shape[1]))
             idx = torch.clamp(
-                torch.round(
-                    torch.linspace(0, m_out.shape[1] - 1, int(reps.sum()))
-                ).long(),
+                torch.round(torch.linspace(0, m_out.shape[1] - 1, int(reps.sum()))).long(),
                 0,
                 m_out.shape[1] - 1,
             )
